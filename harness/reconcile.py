@@ -26,6 +26,36 @@ def summarize_receipts(expected_delivery_ids: set[str], receipts: list[dict]) ->
     }
 
 
+def summarize_delivery_records(expected_delivery_ids: set[str], deliveries: list[dict], receipts: list[dict]) -> dict:
+    """Compare authoritative delivery rows with partner receipts.
+
+    ``deliveries`` is intentionally supplied by the caller from PostgreSQL;
+    receipts are never treated as authoritative. Receipt rows may include
+    ``sequence_no`` and ``partition_key`` for ordering validation.
+    """
+    receipt_ids = [row.get("delivery_id") for row in receipts if row.get("delivery_id")]
+    counts = Counter(receipt_ids)
+    observed = set(receipt_ids)
+    stable_mismatches = sorted(observed - expected_delivery_ids)
+    grouped: dict[str, list[int]] = defaultdict(list)
+    for row in receipts:
+        key = row.get("ordering_key")
+        if key is not None and row.get("sequence_no") is not None:
+            grouped[str(key)].append(int(row["sequence_no"]))
+    ordering_violations = sorted(key for key, seqs in grouped.items() if seqs != sorted(seqs))
+    successful = {str(row["id"]) for row in deliveries if str(row.get("status", "")).upper() == "DELIVERED"}
+    return {
+        "expected_endpoint_deliveries": len(expected_delivery_ids),
+        "successful_deliveries": len(successful),
+        "pending_deliveries": sum(str(row.get("status", "")).upper() in {"PENDING", "PROCESSING", "RETRY_WAIT"} for row in deliveries),
+        "dlq_deliveries": sum(str(row.get("status", "")).upper() == "DLQ" for row in deliveries),
+        "missing_receipts": sorted(expected_delivery_ids - observed),
+        "duplicate_receipts": sum(max(0, n - 1) for n in counts.values()),
+        "stable_delivery_id_mismatches": stable_mismatches,
+        "ordering_violations": ordering_violations,
+    }
+
+
 def reconcile(database_url: str, ledger_path: str, receipts_path: str) -> dict:
     ledger = load_ledger(ledger_path)
     receipts = json.loads(Path(receipts_path).read_text()).get("requests", [])

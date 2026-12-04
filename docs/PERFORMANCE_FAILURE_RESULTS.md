@@ -88,6 +88,16 @@ The 100,000-event acceptance workload has not been run, and no reduced workload 
 
 The 100,000 + 10 acceptance workload, percentile measurements, rolling replacement under sustained traffic, crash-boundary scenarios, and full reconciliation remain **NOT RUN**. The current rolling controller supports graceful Compose stop/start only; hard termination and persistence-boundary injection still require implementation before those criteria can be evaluated.
 
+## Final-gap verification (2026-12-05)
+
+- Added `hard_terminate_worker`, which invokes Docker Compose `kill -s SIGKILL delivery-worker` and starts a replacement. This is distinct from graceful shutdown.
+- Added reconciliation checks for missing receipts, duplicate receipts, stable delivery-ID mismatches, and out-of-order receipt sequences.
+- Harness tests: **10 passed, 1 warning**.
+- The full workload was started with 100,000 Tenant A events and 10 Tenant B events at concurrency 64. It was stopped before completion after sustained database/API throughput proved insufficient for a timely run; the partial ledger contained 6,990 accepted/rejected measurements and therefore is not acceptance evidence. No latency or throughput claim is made.
+- The isolated tenants were scoped-teardown removed. The PostgreSQL volume was not reset or replaced.
+
+Hard termination, lease recovery, and persistence-boundary behavior remain covered by the existing PostgreSQL worker-recovery integration test, but a complete Docker rolling run under the full workload was not completed.
+
 ## Required remediation before execution
 
 Run the exact 100,000 + 10 workload on the existing volume, export receipts, reconcile against PostgreSQL, and execute rolling worker replacement during traffic. Add crash-boundary injection before claiming the full rolling acceptance criteria. Until those measurements exist, Phase 4 remains NOT RUN.

@@ -2,7 +2,7 @@ import asyncio, json
 from pathlib import Path
 from harness.performance_workload import MeasurementLedger, EventMeasurement, event_stream
 from harness.ordering_checker import check_ordering
-from harness.reconcile import load_ledger, summarize_receipts
+from harness.reconcile import load_ledger, summarize_receipts, summarize_delivery_records
 from harness import rolling_controller
 
 
@@ -43,3 +43,29 @@ def test_reconciliation_detects_injected_missing_and_duplicate_receipts():
     result = summarize_receipts({"d1", "d2"}, [{"delivery_id": "d1"}, {"delivery_id": "d1"}])
     assert result["missing"] == ["d2"]
     assert result["duplicate_attempts"] == 1
+
+
+def test_reconciliation_detects_stable_id_and_out_of_order_records():
+    result = summarize_delivery_records(
+        {"d1", "d2"},
+        [{"id": "d1", "status": "DELIVERED"}, {"id": "d2", "status": "PENDING"}],
+        [
+            {"delivery_id": "d1", "ordering_key": "k", "sequence_no": 2},
+            {"delivery_id": "unexpected", "ordering_key": "k", "sequence_no": 1},
+        ],
+    )
+    assert result["missing_receipts"] == ["d2"]
+    assert result["duplicate_receipts"] == 0
+    assert result["stable_delivery_id_mismatches"] == ["unexpected"]
+    assert result["ordering_violations"] == ["k"]
+
+
+def test_hard_termination_uses_compose_kill_and_restarts(monkeypatch):
+    calls = []
+    monkeypatch.setattr(rolling_controller, "_run", lambda *args: calls.append(args) or "")
+    events = rolling_controller.hard_terminate_worker("test-project")
+    assert [x["action"] for x in events] == ["hard_terminate_start", "hard_terminate_complete", "replacement_start", "replacement_started"]
+    assert calls == [
+        ("docker", "compose", "-p", "test-project", "kill", "-s", "SIGKILL", "delivery-worker"),
+        ("docker", "compose", "-p", "test-project", "up", "-d", "delivery-worker"),
+    ]
