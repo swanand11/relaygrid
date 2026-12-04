@@ -111,8 +111,10 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_OUTBOX_TOPIC: relaygrid.events
       KAFKA_CONSUMER_GROUP_ID: relaygrid-delivery-workers
-      WORKER_PARTNER_CA_FILE: ${WORKER_PARTNER_CA_FILE:-}
-      WORKER_ALLOW_PRIVATE_ENDPOINTS: ${WORKER_ALLOW_PRIVATE_ENDPOINTS:-false}
+      WORKER_PARTNER_CA_FILE: ${WORKER_PARTNER_CA_FILE:-/run/certs/ca.pem}
+      # The local HTTPS mock uses a private Docker-network address. Keep this
+      # explicit and override it to false for public/non-test deployments.
+      WORKER_ALLOW_PRIVATE_ENDPOINTS: ${WORKER_ALLOW_PRIVATE_ENDPOINTS:-true}
       ENDPOINT_SIGNING_ENCRYPTION_KEY_B64: ${ENDPOINT_SIGNING_ENCRYPTION_KEY_B64:-}
       WORKER_MAX_IN_FLIGHT: ${WORKER_MAX_IN_FLIGHT:-16}
       WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-30}
