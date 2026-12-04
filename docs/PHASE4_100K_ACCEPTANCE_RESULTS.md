@@ -60,3 +60,17 @@ scoped-teardown removed after stopping the worker.
 Final verdict: **INCOMPLETE**. Full 100K submission, end-to-end delivery
 reconciliation, ordering validation, Tenant B delivery percentiles, and
 rolling-worker acceptance remain unverified.
+
+## Operational cleanup and rerun readiness
+
+- Removed only dangling images and unreferenced Docker build cache; no tagged
+  images referenced by containers, containers, networks, PostgreSQL volume, or
+  Kafka volume were removed.
+- Build-cache cleanup reclaimed **20.21 GB**. Host free space improved from
+  approximately 41 GB (91% used) to 61 GB (86% used).
+- PostgreSQL and Kafka data directories remain approximately 164 MB and 11 MB.
+- The full RelayGrid Compose stack was restarted and all services reported
+  healthy, including the delivery worker and HTTPS mock partner.
+- Recommended safety threshold for a future run: 15 GB free space.
+
+The fresh 100K execution has not yet been launched after cleanup.
