@@ -120,6 +120,16 @@ Because suite stability is unresolved and cleanup can deadlock against active sc
 
 Hard termination, lease recovery, and persistence-boundary behavior remain covered by the existing PostgreSQL worker-recovery integration test, but a complete Docker rolling run under the full workload was not completed.
 
+## Required-scope acceptance attempt
+
+- The two previously unstable tests passed together: `2 passed`.
+- Complete integration suite passed on the subsequent run: **101 passed, 9 skipped, 1 warning**.
+- The required 10,000 + 10 workload was started with concurrency 32 and the HTTPS-configured worker. It was stopped after 5,239 measurements because throughput remained approximately 1,000 requests/minute and the run was not converging in a bounded acceptance window. This incomplete run is not acceptance evidence.
+- No Tenant B delivery percentiles, complete receipt reconciliation, ordering result, or zero-loss claim is reported.
+- The worker was stopped before scoped teardown; generated tenants were removed with `--no-deps` teardown while PostgreSQL remained healthy. No volume reset occurred.
+
+The current project scope treats 10,000 + 10 as the required final workload; 25,000 and 100,000 runs are not required. Final acceptance and rolling-worker acceptance remain **NOT RUN** because the 10k workload did not finish end to end.
+
 ## Required remediation before execution
 
 Run the exact 100,000 + 10 workload on the existing volume, export receipts, reconcile against PostgreSQL, and execute rolling worker replacement during traffic. Add crash-boundary injection before claiming the full rolling acceptance criteria. Until those measurements exist, Phase 4 remains NOT RUN.
