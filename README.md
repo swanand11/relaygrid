@@ -4,34 +4,51 @@ Relaygrid is a multi-tenant event delivery platform foundation. The shared v1 co
 
 ## Docker-first local development
 
-All application dependencies, migrations, verification, and tests run in Docker Compose. The host only needs Docker and Docker Compose.
+All application dependencies, migrations, verification, and tests run in Docker Compose. The host needs Docker and Docker Compose.
 
 ```sh
 cp .env.example .env
-docker compose up -d --build postgres
+docker compose up -d --build postgres kafka kafka-init
 ./scripts/migrate.sh
 ./scripts/verify-db.sh
 ./scripts/test.sh
 ```
 
-PostgreSQL is available to a host database client at `localhost:5432` by default. Connection details are database `relaygrid`, user `relaygrid`, password from `.env` (`relaygrid-local` by default). To choose another host port, set `POSTGRES_PORT` in `.env`.
+### PostgreSQL access
 
-To inspect logs or stop services:
+PostgreSQL is published at `localhost:${POSTGRES_PORT}` (default `localhost:5432`). Database and user are both `relaygrid`; password is `POSTGRES_PASSWORD` from `.env`.
+
+### Kafka access
+
+Kafka runs in single-node KRaft mode; no Zookeeper is used. Compose creates the `relaygrid.events` topic with three partitions and replication factor one through the one-shot `kafka-init` service. The outbox publisher and delivery service use this topic.
+
+- From another Compose container: `kafka:9092`
+- From the host: `localhost:${KAFKA_HOST_PORT}` (default `localhost:29092`)
+
+The app container receives `KAFKA_BOOTSTRAP_SERVERS=kafka:9092` and `KAFKA_OUTBOX_TOPIC=relaygrid.events`. Override `KAFKA_HOST_PORT` in `.env` to avoid a host port conflict. `KAFKA_CLUSTER_ID` is the stable single-node KRaft cluster ID; keep it unchanged while retaining `kafka_data`.
+
+Verify readiness and topic creation:
 
 ```sh
-docker compose logs -f postgres
-docker compose down
+docker compose ps
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic relaygrid.events
 ```
 
-For a completely fresh database, remove its persistent volume and recreate it:
+Run a producer-to-consumer smoke test through the Kafka container:
+
+```sh
+./scripts/kafka-smoke.sh
+```
+
+For a clean local database and broker state, remove the persistent volumes and recreate services:
 
 ```sh
 docker compose down -v
-docker compose up -d --build postgres
+docker compose up -d --build postgres kafka kafka-init
 ./scripts/migrate.sh
 ./scripts/verify-db.sh
 ```
 
-The migration is safe to rerun, including after a partial bootstrap. The verifier checks the ten tables, required constraints and indexes, and exact status enum. The pytest suite runs in the app container. Runtime Kafka/Redis services and the two planes are not implemented in this foundation commit.
+The database migration is safe to rerun, including after a partial bootstrap. The verifier checks the ten tables, required constraints and indexes, and exact status enum. The pytest suite runs in the app container. Redis and the ingestion/delivery planes are not part of this infrastructure-only setup yet.
 
 No host Python, `psql`, or separately managed database is required. Do not put production secrets in source control.
