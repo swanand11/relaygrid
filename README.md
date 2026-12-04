@@ -52,3 +52,13 @@ docker compose up -d --build postgres kafka kafka-init
 The database migration is safe to rerun, including after a partial bootstrap. The verifier checks the ten tables, required constraints and indexes, and exact status enum. The pytest suite runs in the app container. Redis and the ingestion/delivery planes are not part of this infrastructure-only setup yet.
 
 No host Python, `psql`, or separately managed database is required. Do not put production secrets in source control.
+
+## Tenant authentication (local development)
+
+The API authenticates producers with `X-API-Key`. Configure `DATABASE_URL` with the existing PostgreSQL service (for example, from inside the Compose network, `postgresql+psycopg://relaygrid:<password>@postgres:5432/relaygrid`). Create an isolated development tenant after migrations:
+
+```sh
+docker compose run --rm app python scripts/create_dev_tenant.py "Local producer"
+```
+
+The command prints a 256-bit API key once. Save it in a local secret store; only its SHA-256 digest is persisted in `tenants.api_key_hash`. Authenticate with `curl -H 'X-API-Key: <key>' http://localhost:8000/v1/producer/tenant`. Protected routes consume `get_current_tenant` and must scope database work using the returned immutable `TenantContext.tenant_id`, never a request body tenant ID.
