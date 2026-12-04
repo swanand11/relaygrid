@@ -1,6 +1,6 @@
 # Phase 4 performance and failure results
 
-Status: **NOT RUN — required measurements are not available.**
+Status: **NOT RUN — Phase 4A harness is now implemented; required acceptance measurements are not yet available.**
 
 ## Environment inspected
 
@@ -24,33 +24,54 @@ python -m harness.load_test --url http://localhost:8000 --api-key <key> --events
 
 The correctness suite currently passes with **170 passed, 9 skipped, 1 warning**.
 
+## Phase 4A infrastructure now available
+
+- `harness/performance_workload.py` submits separate Tenant A/B credentials concurrently and writes one JSONL measurement per event.
+- `scripts/provision_phase4a.py` creates isolated tenants, healthy endpoints, subscriptions, signing keys, and weights; teardown targets only generated tenant IDs.
+- `harness/reconcile.py` compares the producer ledger, PostgreSQL delivery state, and exported mock-partner receipts.
+- `harness/rolling_controller.py` records Compose worker stop/start lifecycle transitions.
+- Phase 4A harness tests: **7 passed, 1 warning**.
+
+Provision and run the required workload with:
+
+```sh
+mkdir -p .phase4a
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app python scripts/provision_phase4a.py provision --output /run/phase4a/tenants.json
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app python -m harness.performance_workload --url http://app:8000 --tenant-a-key "$TENANT_A_KEY" --tenant-b-key "$TENANT_B_KEY" --tenant-a-events 100000 --tenant-b-events 10 --concurrency 64 --ledger /run/phase4a/events.jsonl
+curl -fsS http://localhost:9000/admin/requests > .phase4a/receipts.json
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app python -m harness.reconcile --ledger /run/phase4a/events.jsonl --receipts /run/phase4a/receipts.json
+python -m harness.rolling_controller --grace 35
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app python scripts/provision_phase4a.py teardown --output /run/phase4a/tenants.json
+```
+
+The workload and rolling commands have not been executed yet.
+
 ## Why the required workload was not run
 
-The existing `harness/load_test.py` is not sufficient for the Phase 4 contract:
+The original `harness/load_test.py` was not sufficient for the Phase 4 contract. Phase 4A now supplies the missing infrastructure, but the acceptance run remains intentionally pending until the operator starts the expensive 100,000-event scenario.
 
-1. It accepts one API key and cannot concurrently authenticate Tenant A and Tenant B.
-2. It submits requests serially through one `httpx.Client`.
-3. It records submission duration only; it does not persist per-event acceptance timestamps.
-4. It does not correlate acceptance timestamps with mock-partner receipt timestamps.
-5. It does not provision two tenants, healthy endpoints, subscriptions, or encrypted endpoint signing keys.
-6. The mock partner recorder is process-local memory, so a separate load process cannot retrieve its records without using the HTTP admin API and exporting a complete run snapshot.
-7. There is no existing rolling-deployment command or orchestration script that injects worker termination at the required lease/result boundaries.
+1. The original driver accepted one API key; `performance_workload.py` now accepts separate Tenant A and Tenant B credentials.
+2. `performance_workload.py` submits concurrently and writes per-event JSONL measurements.
+3. The ledger records client submission and response-confirmed acceptance timestamps; authoritative database timestamps are reconciled afterward.
+4. Mock-partner receipts are exported through the admin API and reconciled with PostgreSQL delivery rows.
+5. `provision_phase4a.py` provisions generated tenants, healthy endpoints, subscriptions, weights, and encrypted signing keys.
+6. `rolling_controller.py` provides the Compose graceful stop/start lifecycle path; crash-boundary injection still requires an extension before the rolling acceptance run.
 
-Running `--events 100000` with this driver would therefore produce neither the required Tenant B p95 accept-to-delivery measurement nor defensible ordering, loss, duplicate, or rolling-recovery evidence. No reduced workload is being presented as Phase 4 acceptance evidence.
+The 100,000-event acceptance workload has not been run, and no reduced workload is being presented as Phase 4 acceptance evidence.
 
 ## Acceptance status
 
 | Requirement | Status | Evidence |
 |---|---|---|
-| Tenant A submits 100,000 events concurrently with Tenant B | NOT RUN | Harness lacks multi-key concurrent workload driver |
-| Tenant B p95 accept-to-delivery < 2 seconds | NOT RUN | Acceptance and receipt timestamps are not correlated |
-| All 10 Tenant B events delivered | NOT RUN | Required two-tenant scenario is not provisioned |
+| Tenant A submits 100,000 events concurrently with Tenant B | NOT RUN | Phase 4A driver exists; workload not executed |
+| Tenant B p95 accept-to-delivery < 2 seconds | NOT RUN | Workload not executed |
+| All 10 Tenant B events delivered | NOT RUN | Workload not executed |
 | Tenant A throughput and completion time | NOT RUN | No complete workload run |
 | Ordering under complete workload | NOT RUN | No complete workload recorder export |
-| Rolling worker deployment | NOT RUN | No deployment/crash orchestration harness exists |
+| Rolling worker deployment | NOT RUN | Graceful controller exists; required run and crash-boundary scenarios not executed |
 | Zero lost recoverable deliveries | NOT RUN | No rolling run or measured reconciliation |
 | Stable delivery IDs for duplicates | PARTIAL | Covered by existing correctness and E2E tests, not Phase 4 rolling load |
 
 ## Required remediation before execution
 
-Extend the harness with a two-tenant concurrent producer, per-event acceptance ledger, mock-partner recorder export, PostgreSQL delivery reconciliation, and a rolling-worker controller. Then run the exact 100,000 + 10 workload on the existing volume and record cold-start and steady-state repetitions. Until those changes and measurements exist, Phase 4 must remain NOT RUN.
+Run the exact 100,000 + 10 workload on the existing volume, export receipts, reconcile against PostgreSQL, and execute rolling worker replacement during traffic. Add crash-boundary injection before claiming the full rolling acceptance criteria. Until those measurements exist, Phase 4 remains NOT RUN.

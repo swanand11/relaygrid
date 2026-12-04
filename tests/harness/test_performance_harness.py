@@ -1,0 +1,39 @@
+import asyncio, json
+from pathlib import Path
+from harness.performance_workload import MeasurementLedger, EventMeasurement, event_stream
+from harness.ordering_checker import check_ordering
+from harness.reconcile import load_ledger
+from harness import rolling_controller
+
+
+def test_two_tenant_event_streams_have_unique_correlation_ids(tmp_path):
+    a = list(event_stream("A", 20, orders=4)); b = list(event_stream("B", 10, orders=2))
+    assert len({x.correlation_id for x in a + b}) == 30
+    assert {x.tenant for x in a} == {"A"} and {x.tenant for x in b} == {"B"}
+
+
+def test_ledger_persists_acceptance_and_errors(tmp_path):
+    async def run():
+        ledger = MeasurementLedger(tmp_path / "events.jsonl")
+        await ledger.append(EventMeasurement("c", "A", "p", "o", 1, "t", "t2", True, "e", ["d"]))
+        await ledger.append(EventMeasurement("c2", "B", "p2", "o", 1, "t", "t2", False, error="timeout"))
+        ledger.close()
+    asyncio.run(run()); rows = load_ledger(tmp_path / "events.jsonl")
+    assert rows[0]["accepted"] and rows[0]["delivery_ids"] == ["d"] and rows[1]["error"] == "timeout"
+
+
+def test_ordering_and_duplicate_reports():
+    class R:
+        endpoint = "e"; tenant_id = "t"; partition_key = "p"
+        def __init__(self, seq, did): self.sequence_no, self.delivery_id = seq, did
+    report = check_ordering([R(1, "d1"), R(2, "d2"), R(2, "d2")], {"e:t:p": ["d1", "d2"]})
+    assert report.passed and report.duplicate_attempts == 1
+
+
+def test_rolling_controller_records_lifecycle(monkeypatch):
+    calls = []
+    monkeypatch.setattr(rolling_controller, "_run", lambda *args: calls.append(args) or "")
+    events = rolling_controller.replace_worker("test-project", grace=7)
+    assert [x["action"] for x in events] == ["stop_graceful_start", "stop_graceful_complete", "replacement_start", "replacement_started"]
+    assert calls == [("docker", "compose", "-p", "test-project", "stop", "-t", "7", "delivery-worker"),
+                     ("docker", "compose", "-p", "test-project", "up", "-d", "delivery-worker")]
