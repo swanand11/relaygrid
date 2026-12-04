@@ -53,3 +53,11 @@ actual acquisition interval; failed acquisition is counted separately.
 
 Focused validation after the change: **78 passed, 1 warning**. A staged load
 comparison and fresh 100K run remain pending; no acceptance claim is made.
+
+## Staged validation after pool remediation
+
+- Stage 1 (1,000 + 10, concurrency 16): 1,010/1,010 accepted; HTTP 202 only; 13.39s.
+- Stage 2 (5,000 + 10, concurrency 32, fresh tenants): 5,010/5,010 accepted; HTTP 202 only; 63.19s.
+- Stage 3 (10,000 + 10, concurrency 64, fresh tenants): 9,936/10,010 accepted; 40 HTTP 500 responses and 34 transport errors; 142.46s. This stage failed and blocks 100K readiness. Partial evidence is preserved at `.phase4a/staged/stage_10000.jsonl`.
+
+No 100K run should start until the stage-3 500/transport failures are root-caused.

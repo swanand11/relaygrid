@@ -96,3 +96,11 @@ PostgreSQL `max_connections=100`. Checkout timing now measures forced session
 connection acquisition rather than reporting synthetic zero waits. Focused
 tests pass: **78 passed, 1 warning**. Staged performance validation is still
 required before another 100K attempt.
+
+## Staged pool-validation results
+
+- 1,000 + 10 at concurrency 16: **PASS**, 1,010/1,010 accepted, 13.39s.
+- 5,000 + 10 at concurrency 32 with fresh tenants: **PASS**, 5,010/5,010 accepted, 63.19s.
+- 10,000 + 10 at concurrency 64 with fresh tenants: **FAIL**, 9,936/10,010 accepted, 40 HTTP 500 responses and 34 transport errors, 142.46s. Evidence remains in `.phase4a/staged/stage_10000.jsonl`.
+
+The 10k stage failure blocks 100K readiness. No 100K workload was started after this staged failure, and no delivery, ordering, or zero-loss acceptance claim is made.
