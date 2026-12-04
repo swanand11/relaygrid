@@ -62,3 +62,9 @@ docker compose run --rm app python scripts/create_dev_tenant.py "Local producer"
 ```
 
 The command prints a 256-bit API key once. Save it in a local secret store; only its SHA-256 digest is persisted in `tenants.api_key_hash`. Authenticate with `curl -H 'X-API-Key: <key>' http://localhost:8000/v1/producer/tenant`. Protected routes consume `get_current_tenant` and must scope database work using the returned immutable `TenantContext.tenant_id`, never a request body tenant ID.
+
+### Producer event API
+
+`POST /v1/events` requires `X-API-Key` and accepts a JSON object with required `event_id`, `event_type`, `order_id` (the partition key), positive 32-bit `sequence`, and object `payload`. `occurred_at` is optional and must include a timezone when supplied. Identifiers are limited to 255 characters; payload JSON is limited to 1 MiB. Producer-supplied tenant IDs and unknown fields are rejected.
+
+Events are scoped by authenticated tenant and `order_id`. Sequence gaps are accepted but the contiguous cursor stays before the gap; filling it advances across already accepted consecutive events. Replaying the same event ID with matching event data returns the original event as a duplicate (`202`, `duplicate: true`). Reusing that event ID with different data or using an occupied sequence for another event returns `409 Conflict`. Invalid request data returns `422`; missing/invalid credentials return `401`.
