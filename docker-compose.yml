@@ -56,6 +56,8 @@ services:
 
   app:
     build: .
+    ports:
+      - "${APP_HOST_PORT:-8000}:8000"
     environment:
       DATABASE_URL: postgresql+psycopg://relaygrid:${POSTGRES_PASSWORD:-relaygrid-local}@postgres:5432/relaygrid
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092

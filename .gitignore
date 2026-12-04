@@ -14,3 +14,5 @@ htmlcov/
 .cache/
 .hypothesis/
 .env.example
+.idea
+.secrets/
