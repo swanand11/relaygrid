@@ -14,9 +14,9 @@ from app.models.shared import Delivery, Endpoint, Event, EventStream, Outbox, Su
 
 @pytest.fixture
 def api_db():
-    url = os.getenv("TEST_DATABASE_URL")
+    url = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
     if not url:
-        pytest.skip("TEST_DATABASE_URL must point to migrated PostgreSQL for ingestion API tests")
+        pytest.skip("DATABASE_URL must point to migrated PostgreSQL for ingestion API tests")
     engine = create_engine(url, pool_pre_ping=True)
     tenant_id, key = uuid.uuid4(), generate_api_key()
     with Session(engine) as db:

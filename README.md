@@ -9,7 +9,7 @@ All application dependencies, migrations, verification, and tests run in Docker 
 ```sh
 cp .env.example .env
 # Set ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 in .env to the output of: openssl rand -base64 32
-docker compose up -d --build postgres kafka kafka-init
+docker compose up -d --build postgres redis kafka kafka-init
 ./scripts/migrate.sh
 docker compose run --rm app alembic upgrade head
 ./scripts/verify-db.sh
@@ -18,9 +18,12 @@ docker compose up -d --build app delivery-worker prometheus
 ```
 
 The `app` service runs the authenticated ingestion API and its transactional
-outbox publisher. The separate `delivery-worker` service runs the delivery
-runtime and uses PostgreSQL as its durable work source. The worker does not
-depend on Kafka; the API publisher uses the `relaygrid.events` topic. Worker
+outbox publisher. The separate `delivery-worker` service consumes
+`relaygrid.events` as a durable PostgreSQL handoff notification and independently
+runs the existing scheduler and delivery runtime. Kafka offsets are committed
+after the consumer confirms the event and its delivery rows in PostgreSQL;
+duplicate notifications only repeat that lookup. The scheduler continues
+recovering work from PostgreSQL, so Kafka is not the durable work queue. Worker
 defaults are documented in `.env.example`; set
 `ENDPOINT_SIGNING_ENCRYPTION_KEY_B64` before starting the worker. Keep that key
 stable and back it up securely because it decrypts stored endpoint signing
@@ -43,14 +46,19 @@ occupied.
 
 PostgreSQL is published at `localhost:${POSTGRES_PORT}` (default `localhost:5432`). Database and user are both `relaygrid`; password is `POSTGRES_PASSWORD` from `.env`.
 
-### Kafka access
+### Kafka and Redis access
 
 Kafka runs in single-node KRaft mode; no Zookeeper is used. Compose creates the `relaygrid.events` topic with three partitions and replication factor one through the one-shot `kafka-init` service. The outbox publisher and delivery service use this topic.
 
 - From another Compose container: `kafka:9092`
 - From the host: `localhost:${KAFKA_HOST_PORT}` (default `localhost:29092`)
 
-The API container receives `KAFKA_BOOTSTRAP_SERVERS=kafka:9092` and `KAFKA_OUTBOX_TOPIC=relaygrid.events`. Override `KAFKA_HOST_PORT` in `.env` to avoid a host port conflict. `KAFKA_CLUSTER_ID` is the stable single-node KRaft cluster ID; keep it unchanged while retaining `kafka_data`.
+The API and worker containers receive `KAFKA_BOOTSTRAP_SERVERS=kafka:9092` and `KAFKA_OUTBOX_TOPIC=relaygrid.events`; the worker group defaults to `relaygrid-delivery-workers` (`KAFKA_CONSUMER_GROUP_ID`). Override `KAFKA_HOST_PORT` in `.env` to avoid a host port conflict. `KAFKA_CLUSTER_ID` is the stable single-node KRaft cluster ID; keep it unchanged while retaining `kafka_data`.
+
+Redis runs locally as `redis:7.4-alpine`, is health-checked, and is available at
+`redis://redis:6379/0` to Compose services or `localhost:${REDIS_HOST_PORT}` on
+the host. Current delivery coordination remains PostgreSQL-backed; Redis is
+non-authoritative and is not yet used by the worker runtime.
 
 Verify readiness and topic creation:
 
@@ -69,12 +77,12 @@ For a clean local database and broker state, remove the persistent volumes and r
 
 ```sh
 docker compose down -v
-docker compose up -d --build postgres kafka kafka-init
+docker compose up -d --build postgres redis kafka kafka-init
 ./scripts/migrate.sh
 ./scripts/verify-db.sh
 ```
 
-The SQL migrations are safe to rerun, including after a partial bootstrap. The verifier checks the shared tables, constraints, indexes, and exact status enum; Alembic adds the outbox claim lease columns. The pytest suite runs in the API image. Redis is not part of this local stack.
+The SQL migrations are safe to rerun, including after a partial bootstrap. The verifier checks the shared tables, constraints, indexes, and exact status enum; Alembic adds the outbox claim lease columns. The pytest suite runs in the API image. Run the full real-broker integration path with `./scripts/test-e2e.sh`; it starts an isolated Compose project on alternate ports, then tests the API, outbox publisher, Kafka consumer, scheduler, multi-endpoint delivery, and duplicate notifications. Override `COMPOSE_PROJECT_NAME` and the `*_PORT` values if those ports are occupied.
 
 No host Python, `psql`, or separately managed database is required. Do not put production secrets in source control.
 

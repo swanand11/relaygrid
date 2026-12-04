@@ -15,6 +15,16 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   kafka:
     image: apache/kafka:4.1.2
     hostname: kafka
@@ -60,11 +70,14 @@ services:
       - "${APP_HOST_PORT:-8000}:8000"
     environment:
       DATABASE_URL: postgresql+psycopg://relaygrid:${POSTGRES_PASSWORD:-relaygrid-local}@postgres:5432/relaygrid
+      REDIS_URL: redis://redis:6379/0
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_OUTBOX_TOPIC: relaygrid.events
       APP_PORT: 8000
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -88,6 +101,10 @@ services:
       - "${WORKER_HOST_PORT:-8001}:8001"
     environment:
       DATABASE_URL: postgresql+psycopg://relaygrid:${POSTGRES_PASSWORD:-relaygrid-local}@postgres:5432/relaygrid
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_OUTBOX_TOPIC: relaygrid.events
+      KAFKA_CONSUMER_GROUP_ID: relaygrid-delivery-workers
       ENDPOINT_SIGNING_ENCRYPTION_KEY_B64: ${ENDPOINT_SIGNING_ENCRYPTION_KEY_B64:-}
       WORKER_MAX_IN_FLIGHT: ${WORKER_MAX_IN_FLIGHT:-16}
       WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-30}
@@ -102,6 +119,12 @@ services:
       WORKER_PORT: 8001
     depends_on:
       postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      redis:
         condition: service_healthy
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-35s}
     healthcheck:

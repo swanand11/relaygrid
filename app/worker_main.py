@@ -5,20 +5,29 @@ import base64
 import json
 import logging
 import os
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Response
+import httpx
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
-from app.delivery.executor import AesGcmSecretDecryptor, HttpDeliveryExecutor
+from app.delivery.executor import (
+    AesGcmSecretDecryptor,
+    EndpointUrlPolicy,
+    HttpDeliveryExecutor,
+    PinnedAddressRegistry,
+)
 from app.delivery.failures import FailureManager, PrometheusFailureMetrics
 from app.delivery.leases import LeaseManager, WorkerLifecycle
 from app.delivery.scheduling import TenantFairScheduler
 from app.delivery.worker.config import WorkerConfig
+from app.delivery.worker.kafka_handoff import KafkaDeliveryHandoff
 from app.delivery.worker.metrics import WorkerPrometheusMetrics
 from app.delivery.worker.runtime import WorkerRuntime
 
@@ -51,7 +60,13 @@ logging.basicConfig(
 )
 
 
-def create_runtime(config: WorkerConfig | None = None) -> tuple[WorkerRuntime, Engine]:
+def create_runtime(
+    config: WorkerConfig | None = None,
+    *,
+    url_policy: EndpointUrlPolicy | None = None,
+    client: httpx.AsyncClient | None = None,
+    handoff_callback: Callable[[UUID, tuple[UUID, ...]], None] | None = None,
+) -> tuple[WorkerRuntime, Engine]:
     config = config or WorkerConfig.from_environment()
     config.validate()
     engine = create_engine(
@@ -78,6 +93,8 @@ def create_runtime(config: WorkerConfig | None = None) -> tuple[WorkerRuntime, E
         AesGcmSecretDecryptor(
             base64.b64decode(config.signing_key_b64, validate=True)
         ),
+        url_policy=url_policy or EndpointUrlPolicy(PinnedAddressRegistry()),
+        client=client,
         total_timeout_seconds=config.http_timeout_seconds,
         lease_renew_interval_seconds=config.lease_renew_interval_seconds,
         metrics=metrics,
@@ -99,6 +116,14 @@ def create_runtime(config: WorkerConfig | None = None) -> tuple[WorkerRuntime, E
         executor,
         lifecycle=lifecycle,
         ping_database=ping_database,
+    )
+    def on_handoff(event_id: UUID, delivery_ids: tuple[UUID, ...]) -> None:
+        runtime.notify_durable_work(event_id, delivery_ids)
+        if handoff_callback is not None:
+            handoff_callback(event_id, delivery_ids)
+
+    runtime.kafka_handoff = KafkaDeliveryHandoff(
+        session_factory, config, on_processed=on_handoff,
     )
     return runtime, engine
 

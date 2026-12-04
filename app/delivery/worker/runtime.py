@@ -14,6 +14,7 @@ from app.delivery.leases import DeliveryClaim, LeaseManager, WorkerLifecycle
 from app.delivery.leases.exceptions import ClaimLost
 from app.delivery.scheduling import TenantFairScheduler
 from app.delivery.worker.config import WorkerConfig
+from app.delivery.worker.kafka_handoff import KafkaDeliveryHandoff
 from app.delivery.worker.metrics import (
     ACTIVE_WORKER,
     AVAILABLE_SLOTS,
@@ -40,6 +41,7 @@ class WorkerRuntime:
         executor: HttpDeliveryExecutor,
         *,
         lifecycle: WorkerLifecycle | None = None,
+        kafka_handoff: KafkaDeliveryHandoff | None = None,
         ping_database: Callable[[], None],
     ) -> None:
         self.config = config
@@ -52,6 +54,7 @@ class WorkerRuntime:
             claim_provider=lambda *, worker_id: scheduler.claim_next(worker_id=worker_id),
         )
         self.ping_database = ping_database
+        self.kafka_handoff = kafka_handoff
         self.worker_id = f"{socket.gethostname()}:{uuid4().hex}"
         self.initialized = False
         self.shutting_down = False
@@ -60,9 +63,12 @@ class WorkerRuntime:
         self._active: set[asyncio.Task] = set()
         self._background: set[asyncio.Task] = set()
         self._ready_lock = asyncio.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._work_ready = asyncio.Event()
 
     async def start(self) -> None:
         started = perf_counter()
+        self._loop = asyncio.get_running_loop()
         await self._ping()
         self.initialized = True
         self.last_db_success = perf_counter()
@@ -72,6 +78,8 @@ class WorkerRuntime:
             asyncio.create_task(self._dispatch_loop(), name="delivery-dispatch"),
             asyncio.create_task(self._recovery_loop(), name="lease-recovery"),
         }
+        if self.kafka_handoff is not None:
+            self.kafka_handoff.start()
         for task in self._background:
             task.add_done_callback(self._background_done)
         await asyncio.sleep(0)
@@ -91,6 +99,10 @@ class WorkerRuntime:
         ACTIVE_WORKER.set(0)
         WORKER_READY.set(0)
         self._stop.set()
+        self._loop = None
+        if self.kafka_handoff is not None:
+            self.kafka_handoff.stop()
+            await asyncio.to_thread(self.kafka_handoff.join, 5)
         for task in self._background:
             task.cancel()
         await asyncio.gather(*self._background, return_exceptions=True)
@@ -249,6 +261,13 @@ class WorkerRuntime:
 
     async def _sleep_or_stop(self, delay: float) -> None:
         try:
-            await asyncio.wait_for(self._stop.wait(), timeout=delay)
+            await asyncio.wait_for(self._work_ready.wait(), timeout=delay)
+            self._work_ready.clear()
         except TimeoutError:
             return
+
+    def notify_durable_work(self, _event_id, delivery_ids) -> None:
+        """Wake scheduler polling after a Kafka envelope was confirmed in PostgreSQL."""
+        loop = self._loop
+        if loop is not None and delivery_ids and not self.shutting_down:
+            loop.call_soon_threadsafe(self._work_ready.set)
