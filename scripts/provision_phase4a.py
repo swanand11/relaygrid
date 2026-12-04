@@ -17,7 +17,7 @@ def encrypt(key: bytes, endpoint_id: uuid.UUID, key_id: str, secret: bytes) -> b
     return b"RGK1" + nonce + AESGCM(key).encrypt(nonce, secret, aad)
 
 
-def provision(url: str, output: str, partner_base: str = "http://mock-partner:9000"):
+def provision(url: str, output: str, partner_base: str = "https://mock-partner:9000"):
     encoded_key = os.getenv("ENDPOINT_SIGNING_ENCRYPTION_KEY_B64")
     if not encoded_key:
         raise SystemExit(

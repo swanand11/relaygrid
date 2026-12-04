@@ -87,14 +87,17 @@ def create_runtime(
         leases,
         metrics=PrometheusFailureMetrics(),
     )
+    allow_private = os.getenv("WORKER_ALLOW_PRIVATE_ENDPOINTS", "false").lower() == "true"
+    url_policy = url_policy or EndpointUrlPolicy(PinnedAddressRegistry(), allow_private_addresses=allow_private)
     executor = HttpDeliveryExecutor(
         session_factory,
         leases,
         AesGcmSecretDecryptor(
             base64.b64decode(config.signing_key_b64, validate=True)
         ),
-        url_policy=url_policy or EndpointUrlPolicy(PinnedAddressRegistry()),
+        url_policy=url_policy,
         client=client,
+        ca_file=os.getenv("WORKER_PARTNER_CA_FILE"),
         total_timeout_seconds=config.http_timeout_seconds,
         lease_renew_interval_seconds=config.lease_renew_interval_seconds,
         metrics=metrics,

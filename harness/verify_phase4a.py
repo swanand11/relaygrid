@@ -10,13 +10,13 @@ from app.models import Event
 from harness.performance_workload import MeasurementLedger, EventMeasurement, _submit_one
 
 
-async def verify(api_url: str, partner_url: str, database_url: str, metadata: str, ledger_path: str) -> dict:
+async def verify(api_url: str, partner_url: str, database_url: str, metadata: str, ledger_path: str, ca_file: str | None = None) -> dict:
     data = json.loads(Path(metadata).read_text()); tenants = data["tenants"]
     ledger_file = Path(ledger_path)
     if ledger_file.exists():
         ledger_file.unlink()
     # Configure only generated endpoint identities; secrets never enter output.
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=30, verify=ca_file or True) as client:
         for label, row in tenants.items():
             response = await client.post(f"{partner_url}/admin/endpoints/{label}", json={
                 "mode": "healthy", "keys_b64": {row["key_id"]: row["secret_b64"]},
@@ -36,7 +36,13 @@ async def verify(api_url: str, partner_url: str, database_url: str, metadata: st
     event_ids = [row["server_event_id"] for row in rows if row["accepted"]]
     with Session(create_engine(database_url, pool_pre_ping=True)) as session:
         accepted_timestamps = {str(event.id): event.accepted_at.isoformat() for event in session.scalars(select(Event).where(Event.id.in_(event_ids))).all()}
-    receipts = (await _get_receipts(partner_url))["requests"]
+    expected = sum(len(row.get("delivery_ids") or []) for row in rows if row.get("accepted"))
+    receipts = []
+    for _ in range(20):
+        receipts = (await _get_receipts(partner_url, ca_file))["requests"]
+        if len({item.get("delivery_id") for item in receipts if item.get("delivery_id")}) >= expected:
+            break
+        await asyncio.sleep(0.5)
     receipt_ids = {item["delivery_id"] for item in receipts if item.get("delivery_id")}
     return {"credentials_verified": all(row["accepted"] for row in rows), "events_submitted": len(rows),
             "unique_correlation_ids": len({row["correlation_id"] for row in rows}),
@@ -45,12 +51,12 @@ async def verify(api_url: str, partner_url: str, database_url: str, metadata: st
             "partner_receipts": len(receipt_ids), "receipt_delivery_ids": sorted(receipt_ids)}
 
 
-async def _get_receipts(url: str):
-    async with httpx.AsyncClient(timeout=30) as client:
+async def _get_receipts(url: str, ca_file: str | None = None):
+    async with httpx.AsyncClient(timeout=30, verify=ca_file or True) as client:
         response = await client.get(f"{url}/admin/requests"); response.raise_for_status(); return response.json()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(); parser.add_argument("--url", required=True); parser.add_argument("--partner", required=True); parser.add_argument("--database-url", required=True); parser.add_argument("--metadata", required=True); parser.add_argument("--ledger", required=True)
+    parser = argparse.ArgumentParser(); parser.add_argument("--url", required=True); parser.add_argument("--partner", required=True); parser.add_argument("--database-url", required=True); parser.add_argument("--metadata", required=True); parser.add_argument("--ledger", required=True); parser.add_argument("--ca-file")
     args = parser.parse_args()
-    print(json.dumps(asyncio.run(verify(args.url, args.partner, args.database_url, args.metadata, args.ledger)), indent=2))
+    print(json.dumps(asyncio.run(verify(args.url, args.partner, args.database_url, args.metadata, args.ledger, args.ca_file)), indent=2))

@@ -106,4 +106,9 @@ def health(): return {"status": "ok"}
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "9000")))
+    kwargs = {}
+    if (os.getenv("MOCK_PARTNER_TLS_CERT") and os.getenv("MOCK_PARTNER_TLS_KEY")
+            and os.path.exists(os.environ["MOCK_PARTNER_TLS_CERT"])
+            and os.path.exists(os.environ["MOCK_PARTNER_TLS_KEY"])):
+        kwargs.update(ssl_certfile=os.environ["MOCK_PARTNER_TLS_CERT"], ssl_keyfile=os.environ["MOCK_PARTNER_TLS_KEY"])
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "9000")), **kwargs)

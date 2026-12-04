@@ -20,6 +20,14 @@ Provision isolated tenants/endpoints without resetting the database volume:
 Ensure `.env` contains the same 32-byte base64 `ENDPOINT_SIGNING_ENCRYPTION_KEY_B64`
 used by `delivery-worker`; Compose passes this existing variable to the
 provisioning container so endpoint secrets can be encrypted consistently.
+For an HTTPS Phase 4A run, first generate the local CA and server certificate,
+then start Compose with `WORKER_PARTNER_CA_FILE=/run/certs/ca.pem` and
+`WORKER_ALLOW_PRIVATE_ENDPOINTS=true` for the worker, mounting `.phase4a/certs`
+at `/run/certs` in both services:
+
+```sh
+./scripts/generate_mock_partner_certs.sh
+```
 
 ```sh
 mkdir -p .phase4a

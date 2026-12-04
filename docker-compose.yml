@@ -106,6 +106,8 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_OUTBOX_TOPIC: relaygrid.events
       KAFKA_CONSUMER_GROUP_ID: relaygrid-delivery-workers
+      WORKER_PARTNER_CA_FILE: ${WORKER_PARTNER_CA_FILE:-}
+      WORKER_ALLOW_PRIVATE_ENDPOINTS: ${WORKER_ALLOW_PRIVATE_ENDPOINTS:-false}
       ENDPOINT_SIGNING_ENCRYPTION_KEY_B64: ${ENDPOINT_SIGNING_ENCRYPTION_KEY_B64:-}
       WORKER_MAX_IN_FLIGHT: ${WORKER_MAX_IN_FLIGHT:-16}
       WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-30}
@@ -128,6 +130,8 @@ services:
       redis:
         condition: service_healthy
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-35s}
+    volumes:
+      - ./.phase4a/certs:/run/certs:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=2)"]
       interval: 5s
@@ -155,8 +159,12 @@ services:
     build: .
     environment:
       PORT: 9000
+      MOCK_PARTNER_TLS_CERT: /run/certs/server.pem
+      MOCK_PARTNER_TLS_KEY: /run/certs/server.key
     ports:
       - "${MOCK_PARTNER_HOST_PORT:-9000}:9000"
+    volumes:
+      - ./.phase4a/certs:/run/certs:ro
     command: ["python", "-m", "harness.mock_partner"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=2)"]

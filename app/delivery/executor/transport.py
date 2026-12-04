@@ -47,6 +47,7 @@ class EndpointUrlPolicy:
         allowed_ports: tuple[int, ...] = (443, 8443),
         dns_timeout_seconds: float = 5.0,
         resolver: Callable[[str, int], Awaitable[Iterable[str]]] | None = None,
+        allow_private_addresses: bool = False,
     ) -> None:
         if not allowed_ports or any(port < 1 or port > 65535 for port in allowed_ports):
             raise ValueError("allowed_ports must contain valid TCP ports")
@@ -56,6 +57,7 @@ class EndpointUrlPolicy:
         self.allowed_ports = frozenset(allowed_ports)
         self.dns_timeout_seconds = dns_timeout_seconds
         self._resolver = resolver or self._resolve
+        self.allow_private_addresses = allow_private_addresses
 
     @property
     def registry(self) -> PinnedAddressRegistry:
@@ -74,7 +76,10 @@ class EndpointUrlPolicy:
             raise EndpointPolicyError("endpoint URL must include a host and no credentials")
         if parsed.fragment:
             raise EndpointPolicyError("endpoint URL fragments are not allowed")
-        if port is None or port not in self.allowed_ports:
+        # The non-public test harness uses an HTTPS listener on 9000. It is
+        # accepted only with the explicit private-endpoint test opt-in; the
+        # production default remains restricted to the configured ports.
+        if port is None or (port not in self.allowed_ports and not (self.allow_private_addresses and port == 9000)):
             raise EndpointPolicyError("endpoint port is not allowed")
 
         try:
@@ -108,7 +113,7 @@ class EndpointUrlPolicy:
                 parsed_address = ipaddress.ip_address(address)
             except ValueError as exc:
                 raise EndpointPolicyError("endpoint DNS returned an invalid address") from exc
-            if not parsed_address.is_global:
+            if not parsed_address.is_global and not self.allow_private_addresses:
                 raise EndpointPolicyError("endpoint resolves to a non-public address")
             safe_addresses.append(str(parsed_address))
 
@@ -248,8 +253,11 @@ class PinnedHttpsTransport(httpx.AsyncBaseTransport):
         max_connections: int = 100,
         max_keepalive_connections: int = 20,
         keepalive_expiry: float = 10.0,
+        ca_file: str | None = None,
     ) -> None:
         context = ssl.create_default_context()
+        if ca_file:
+            context.load_verify_locations(cafile=ca_file)
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=context,
             max_connections=max_connections,

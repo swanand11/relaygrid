@@ -1,6 +1,6 @@
 # Phase 4 performance and failure results
 
-Status: **NOT RUN — Phase 4A harness is now implemented; required acceptance measurements are not yet available.**
+Status: **NOT RUN — the full Phase 4 acceptance workload is not complete.**
 
 ## Environment inspected
 
@@ -25,6 +25,20 @@ python -m harness.load_test --url http://localhost:8000 --api-key <key> --events
 The correctness suite currently passes with **170 passed, 9 skipped, 1 warning**.
 
 ## Phase 4A infrastructure now available
+
+### Secure HTTPS correlation smoke test
+
+The mock partner now supports a test-only CA and certificate (`mock-partner`/`localhost` SANs). The worker trusts that CA through `WORKER_PARTNER_CA_FILE=/run/certs/ca.pem`; private addresses and port 9000 are enabled only with the explicit local-test flag `WORKER_ALLOW_PRIVATE_ENDPOINTS=true`. Production defaults still require HTTPS, public resolution, and configured ports.
+
+Commands executed:
+
+```sh
+./scripts/generate_mock_partner_certs.sh
+DOCKER_CONFIG=/tmp/relaygrid-docker-config WORKER_PARTNER_CA_FILE=/run/certs/ca.pem WORKER_ALLOW_PRIVATE_ENDPOINTS=true docker compose up -d --build app delivery-worker mock-partner
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" -v "$PWD/.phase4a/certs:/run/certs:ro" app python -m harness.verify_phase4a --url http://app:8000 --partner https://mock-partner:9000 --ca-file /run/certs/ca.pem --database-url postgresql+psycopg://relaygrid:relaygrid-local@postgres:5432/relaygrid --metadata /run/phase4a/tenants.json --ledger /run/phase4a/verify3.jsonl
+```
+
+Measured result: 2/2 independent credentials accepted; 2 unique correlation IDs; 2/2 server acceptance timestamps; 2/2 delivery IDs; 2/2 HTTPS mock receipts correlated to authoritative delivery IDs. No TLS verification was disabled. Harness tests pass: **8 passed, 1 warning**.
 
 - `harness/performance_workload.py` submits separate Tenant A/B credentials concurrently and writes one JSONL measurement per event.
 - `scripts/provision_phase4a.py` creates isolated tenants, healthy endpoints, subscriptions, signing keys, and weights; teardown targets only generated tenant IDs.
@@ -71,6 +85,8 @@ The 100,000-event acceptance workload has not been run, and no reduced workload 
 | Rolling worker deployment | NOT RUN | Graceful controller exists; required run and crash-boundary scenarios not executed |
 | Zero lost recoverable deliveries | NOT RUN | No rolling run or measured reconciliation |
 | Stable delivery IDs for duplicates | PARTIAL | Covered by existing correctness and E2E tests, not Phase 4 rolling load |
+
+The 100,000 + 10 acceptance workload, percentile measurements, rolling replacement under sustained traffic, crash-boundary scenarios, and full reconciliation remain **NOT RUN**. The current rolling controller supports graceful Compose stop/start only; hard termination and persistence-boundary injection still require implementation before those criteria can be evaluated.
 
 ## Required remediation before execution
 

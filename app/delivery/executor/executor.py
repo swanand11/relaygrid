@@ -170,6 +170,7 @@ class HttpDeliveryExecutor:
         lease_renew_interval_seconds: float = 8.0,
         max_response_excerpt_bytes: int = 4096,
         metrics: ExecutorMetrics | None = None,
+        ca_file: str | None = None,
     ) -> None:
         timeout_values = (
             connect_timeout_seconds,
@@ -192,7 +193,7 @@ class HttpDeliveryExecutor:
         self._url_policy = url_policy or EndpointUrlPolicy(PinnedAddressRegistry())
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
-            transport=PinnedHttpsTransport(self._url_policy.registry),
+            transport=PinnedHttpsTransport(self._url_policy.registry, ca_file=ca_file),
             timeout=httpx.Timeout(
                 connect=connect_timeout_seconds,
                 read=read_timeout_seconds,
