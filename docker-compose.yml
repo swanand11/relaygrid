@@ -177,7 +177,7 @@ services:
       - ./.phase4a/certs:/run/certs:ro
     command: ["python", "-m", "harness.mock_partner"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=2)"]
+      test: ["CMD", "python", "-c", "import ssl,urllib.request; c=ssl.create_default_context(cafile='/run/certs/ca.pem'); urllib.request.urlopen('https://mock-partner:9000/health', context=c, timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 10

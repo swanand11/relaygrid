@@ -1,6 +1,6 @@
 # Phase 4 100K Acceptance Results
 
-## Verdict: INCOMPLETE — workload not started
+## Verdict: INCOMPLETE — preflight resolved; workload intentionally not started
 
 The acceptance workload was not started because mandatory preflight conditions
 were not satisfied. No acceptance claim is made.
@@ -16,9 +16,9 @@ were not satisfied. No acceptance claim is made.
 - Kafka: healthy.
 - Redis: healthy.
 - API: healthy.
-- Delivery worker: **not running**, so the delivery acceptance precondition failed.
-- HTTPS mock partner: container running but reported **unhealthy** because its Compose healthcheck probes HTTP while the service is configured for HTTPS.
-- Host filesystem: 441 GB total, 378 GB used, 41 GB available (91% used). This is insufficiently comfortable for an unbounded 100K ledger/receipt run without an explicit storage plan.
+- Delivery worker: preflight start succeeded and container reported healthy. Logs showed successful group membership and assignment of all three Kafka partitions; transient Kafka handoff frame/JSON errors were logged while PostgreSQL polling remained available. A controlled HTTPS delivery verification completed successfully.
+- HTTPS mock partner: healthcheck corrected to use `https://mock-partner:9000/health` with `/run/certs/ca.pem`; container now reports **healthy**.
+- Host filesystem: 441 GB total, 378 GB used, 41 GB available (91% used). PostgreSQL data directory was 164 MB and Kafka data directory 11 MB. Capacity is likely sufficient for a single 100K JSONL run, but the 9–10% free-space margin is a material storage risk; no pruning was performed.
 - Persistent database snapshot: 5 tenants, 16 events, 1 delivery, 16 outbox rows; no stale 100K benchmark data was present.
 
 ### Acceptance criteria
@@ -36,9 +36,11 @@ were not satisfied. No acceptance claim is made.
 | Retry/DLQ/circuit-breaker correctness | NOT RUN | No workload started |
 | No unexplained pending deliveries | NOT RUN | No workload started |
 
-### Blocking remediation
+### Preflight resolution
 
-1. Start the delivery worker with the test CA and verify `/health/ready`.
-2. Change only the mock-partner healthcheck to use HTTPS with the test CA (or a TLS-aware health endpoint); do not disable worker certificate validation.
-3. Ensure sufficient free disk space for the JSONL ledger and receipts.
-4. Rerun this preflight, then execute the 100K workload with `orders=16` and preserve all per-event measurements.
+1. ✅ Mock-partner HTTPS healthcheck fixed and verified healthy.
+2. ✅ Worker started with the existing test CA and verified healthy.
+3. ✅ Controlled HTTPS delivery verification: 2/2 credentials, acceptance timestamps, delivery IDs, and partner receipts correlated.
+4. ⚠️ Disk capacity is usable but risky at 41 GB free; monitor continuously during any future 100K run.
+
+The 100K workload was deliberately **not started**, per the preflight-only instruction.
