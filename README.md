@@ -69,6 +69,22 @@ The command prints a 256-bit API key once. Save it in a local secret store; only
 
 Events are scoped by authenticated tenant and `order_id`. Sequence gaps are accepted but the contiguous cursor stays before the gap; filling it advances across already accepted consecutive events. Replaying the same event ID with matching event data returns the original event as a duplicate (`202`, `duplicate: true`). Reusing that event ID with different data or using an occupied sequence for another event returns `409 Conflict`. Invalid request data returns `422`; missing/invalid credentials return `401`.
 
+Example request:
+
+```sh
+curl -X POST http://localhost:8000/v1/events \
+  -H 'X-API-Key: <key>' -H 'Content-Type: application/json' \
+  -d '{"event_id":"evt-1002","event_type":"ORDER_PAID","order_id":"order-42","sequence":2,"payload":{"amount":1500}}'
+```
+
+Successful acceptance returns `202 Accepted`, for example:
+
+```json
+{"event_id":"<stable-event-uuid>","duplicate":false,"delivery_ids":["<delivery-uuid>"]}
+```
+
+A matching retry returns `202` with the same event ID, `duplicate: true`, and no newly created deliveries. Invalid bodies return `422`; sequence or event-ID conflicts return `409`; missing, malformed, invalid, or inactive tenant credentials return `401`. Empty matching subscriptions are valid and return an empty `delivery_ids` list. Acceptance means the event, sequence cursor, matching delivery rows, and unpublished outbox notification committed in PostgreSQL; it does not mean a webhook was delivered. Kafka publication is performed asynchronously by the outbox worker and does not block this request.
+
 ### Transactional outbox publisher
 
 Ingestion inserts an unpublished outbox row with the event and deliveries. The background publisher claims bounded batches using PostgreSQL row locks and expiring claim leases, then publishes outside the claim transaction to `KAFKA_OUTBOX_TOPIC` (default `relaygrid.events`). Messages are compact JSON containing stable `outbox_id`, `event_id`, `tenant_id`, and `message_type`, keyed by `event_id`; they are wake-up notifications and consumers retrieve durable work from PostgreSQL. Kafka acknowledgement precedes marking the outbox row published. If Kafka accepts a message and the database update fails, retry may publish the same stable identifiers again; publishing is at least once, not exactly once.

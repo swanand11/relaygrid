@@ -57,6 +57,11 @@ def accept_event(
         result = ingest_event(db, tenant, event)
     except EventConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Event acceptance temporarily unavailable") from None
     return {
         "event_id": str(result.event.id),
         "duplicate": result.duplicate,

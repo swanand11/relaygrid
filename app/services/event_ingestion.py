@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import uuid
 
@@ -38,7 +39,12 @@ def ingest_event(db: Session, tenant: TenantContext, request: ProducerEventReque
         payload=request.payload, occurred_at=occurred_at,
     )
     try:
-        with db.begin():
+        # Authentication may already have started the request-scoped session's
+        # transaction. Use a savepoint in that case; the API commits the outer
+        # transaction before returning success. Standalone callers own commit.
+        owns_transaction = not db.in_transaction()
+        transaction = db.begin() if owns_transaction else db.begin_nested()
+        with transaction:
             # INSERT..ON CONFLICT obtains/locks the stream row even on concurrent
             # initial requests. The cursor itself advances only after event insert.
             db.execute(text("""
