@@ -36,6 +36,9 @@ def provision(url: str, output: str, partner_base: str = "http://mock-partner:90
             tenant_id = uuid.uuid4(); api_key = generate_api_key(); endpoint_id = uuid.uuid4(); key_id = f"phase4a-{label}"
             secret = secrets.token_bytes(32)
             session.add(Tenant(id=tenant_id, name=f"phase4a-{label}-{uuid.uuid4()}", api_key_hash=hash_api_key(api_key), base_weight=weight))
+            # The shared models intentionally do not define ORM relationships;
+            # flush the parent row before dependent endpoint/subscription rows.
+            session.flush()
             session.add(Endpoint(id=endpoint_id, tenant_id=tenant_id, name=f"phase4a-{label}-healthy", url=f"{partner_base}/partner/{label}/deliver", rate_limit_per_second=1000, rate_limit_burst=1000))
             session.add(Subscription(id=uuid.uuid4(), tenant_id=tenant_id, endpoint_id=endpoint_id, event_type="ORDER_PAID", is_active=True))
             session.add(EndpointSigningKey(id=uuid.uuid4(), endpoint_id=endpoint_id, key_id=key_id, encrypted_secret=encrypt(encryption, endpoint_id, key_id, secret), is_active=True, valid_from=datetime.now(UTC)-timedelta(minutes=1)))
