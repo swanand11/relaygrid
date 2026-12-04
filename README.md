@@ -15,6 +15,7 @@ docker compose run --rm app alembic upgrade head
 ./scripts/verify-db.sh
 ./scripts/test.sh
 docker compose up -d --build app delivery-worker prometheus
+docker compose up -d --build mock-partner
 ```
 
 The `app` service runs the authenticated ingestion API and its transactional
@@ -41,6 +42,10 @@ Prometheus uses the official `prom/prometheus:v3.13.5` image and stores its
 time-series data in the `prometheus_data` volume. Override `APP_HOST_PORT`,
 `WORKER_HOST_PORT`, or `PROMETHEUS_HOST_PORT` in `.env` if a host port is
 occupied.
+
+The independent mock partner is available at `http://localhost:9000`. Its
+logical endpoint routes, behavior controls, signature verifier, and assessment
+commands are documented in [harness/README.md](harness/README.md).
 
 ### PostgreSQL access
 
