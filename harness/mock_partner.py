@@ -22,16 +22,16 @@ def _behavior(name: str) -> EndpointBehavior:
     return behaviors.setdefault(name, EndpointBehavior(name=name, seed=int(os.getenv("MOCK_SEED", "0"))))
 
 
-def _verify(headers: dict[str, str], body: bytes, endpoint: str) -> tuple[bool, list[str], dict]:
+def _verify(headers: dict[str, str], body: bytes, endpoint: str, signature_headers: list[str]) -> tuple[bool, list[str], dict]:
     from harness.signatures import verify_received_signatures
     try:
         payload = json.loads(body)
     except json.JSONDecodeError:
         return False, [], {}
     valid, ids = verify_received_signatures(
-        method="POST", path_and_query=headers.get("x-relaygrid-path", "/" ).encode(),
+        method="POST", path_and_query=headers.get("x-relaygrid-path", f"/partner/{endpoint}/deliver").encode(),
         timestamp=headers.get("x-relaygrid-timestamp", ""), body=body,
-        signature_headers=headers.get("x-relaygrid-signature", "").split(","),
+        signature_headers=signature_headers,
         keys=secrets.get(endpoint, {}),
     )
     return valid, ids, payload
@@ -42,7 +42,9 @@ async def deliver(endpoint: str, request: Request):
     behavior = _behavior(endpoint)
     body = await request.body()
     headers = {k.lower(): v for k, v in request.headers.items()}
-    valid, key_ids, payload = _verify(headers, body, endpoint)
+    valid, key_ids, payload = _verify(
+        headers, body, endpoint, request.headers.getlist("x-relaygrid-signature")
+    )
     received = now_iso()
     metadata = RecordedRequest(endpoint, headers.get("x-relaygrid-delivery-id"),
         headers.get("x-relaygrid-event-id"), payload.get("tenant_id"), payload.get("partition_key"),
