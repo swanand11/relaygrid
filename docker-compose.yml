@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: relaygrid
+      POSTGRES_USER: relaygrid
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-relaygrid-local}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relaygrid -d relaygrid"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://relaygrid:${POSTGRES_PASSWORD:-relaygrid-local}@postgres:5432/relaygrid
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./migrations:/app/migrations:ro
+      - ./scripts:/app/scripts:ro
+      - ./tests:/app/tests:ro
+    command: ["python", "-m", "app.main"]
+
+volumes:
+  postgres_data:
