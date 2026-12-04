@@ -44,3 +44,19 @@ were not satisfied. No acceptance claim is made.
 4. ⚠️ Disk capacity is usable but risky at 41 GB free; monitor continuously during any future 100K run.
 
 The 100K workload was deliberately **not started**, per the preflight-only instruction.
+
+## 100K execution attempt (2026-12-05)
+
+The workload was launched after the resolved preflight using `orders=16`,
+concurrency 64, HTTPS delivery, and isolated tenants. Progress reached 6,617
+ledger measurements after approximately 80 seconds; disk remained at 91% used
+with approximately 42 GB free. API CPU reached about 122%, PostgreSQL about
+35%, worker about 15%, and PostgreSQL active connections reached 24. The run
+was stopped before completion because the projected runtime was not bounded for
+this session. The partial ledger is preserved at `.phase4a/final100k.jsonl`;
+no delivery or acceptance criterion is claimed from it. Generated tenants were
+scoped-teardown removed after stopping the worker.
+
+Final verdict: **INCOMPLETE**. Full 100K submission, end-to-end delivery
+reconciliation, ordering validation, Tenant B delivery percentiles, and
+rolling-worker acceptance remain unverified.
