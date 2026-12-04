@@ -94,6 +94,15 @@ The API and worker now use process-scoped SQLAlchemy engines with bounded config
 
 The 100,000 + 10 workload and rolling deployment acceptance remain **NOT RUN**.
 
+## Scheduler/staged validation follow-up
+
+- The previously flaky concurrent scheduler test passed in isolation, but complete-suite runs remain unstable: one run failed scheduler claim exclusivity and a subsequent run failed the HTTP executor's idle-transaction assertion. A third isolated scheduler run passed. No arbitrary sleeps/retries or production scheduler changes were added.
+- A 5,000 + 10 staged run completed 5,010/5,010 API submissions in 73.80s (~67.9 attempts/sec). Tenant A API p50/p95/p99/max: 0.423/0.827/1.103/1.685s. Tenant B: 0.312/0.397/0.397/0.397s. Resource snapshot: app 32.44% CPU, PostgreSQL 51.84% CPU, worker 25.02% CPU.
+- During scoped cleanup, the active delivery worker caused a PostgreSQL deadlock while deleting `tenant_scheduling_state`. Cleanup succeeded after stopping the worker, proving teardown must not race active scheduler transactions.
+- The rebuilt API `/metrics` endpoint is live; initial counters show balanced pool checkout/check-in and zero acquisition failures.
+
+Because suite stability is unresolved and cleanup can deadlock against active scheduling, larger stages and full acceptance remain **NOT RUN**.
+
 ## Follow-up validation
 
 - Integration API fixture teardown now removes `tenant_scheduling_state` before its parent tenant, scoped to the generated test tenant. The targeted ingestion, unit, and harness suites pass: **77 passed, 1 warning**.
