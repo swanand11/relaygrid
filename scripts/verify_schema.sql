@@ -5,7 +5,7 @@ WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 DO $$
 DECLARE table_count integer;
-DECLARE expected text[] := ARRAY['deliveries','delivery_attempts','endpoint_signing_keys','endpoints','event_streams','events','outbox','subscriptions','tenant_scheduling_state','tenants'];
+DECLARE expected text[] := ARRAY['deliveries','delivery_attempts','delivery_resolution_audit','endpoint_circuit_breakers','endpoint_circuit_failures','endpoint_rate_limit_state','endpoint_signing_keys','endpoints','event_streams','events','outbox','subscriptions','tenant_scheduling_state','tenants'];
 DECLARE actual text[];
 DECLARE expected_constraints text[] := ARRAY[
     'uq_events_tenant_producer_event', 'uq_events_tenant_partition_sequence',
@@ -13,21 +13,21 @@ DECLARE expected_constraints text[] := ARRAY[
     'fk_subscriptions_endpoint_tenant', 'uq_subscriptions_endpoint_event_type',
     'uq_deliveries_event_endpoint', 'uq_deliveries_endpoint_partition_sequence',
     'uq_delivery_attempts_delivery_number', 'uq_endpoint_signing_keys_endpoint_key',
-    'ck_endpoint_signing_keys_validity'
+    'ck_endpoint_signing_keys_validity', 'uq_delivery_resolution_audit_delivery'
 ];
 DECLARE expected_indexes text[] := ARRAY[
     'ix_events_tenant_partition_sequence', 'ix_subscriptions_tenant_event_active',
     'ix_deliveries_tenant_schedulable', 'ix_deliveries_ordering',
     'ix_deliveries_expired_lease', 'ix_outbox_unpublished',
-    'ix_endpoint_signing_keys_active', 'ix_event_streams_tenant_partition'
+    'ix_endpoint_signing_keys_active', 'ix_event_streams_tenant_partition', 'ix_endpoint_circuit_failures_window'
 ];
 BEGIN
     SELECT array_agg(table_name::text ORDER BY table_name::text) INTO actual
     FROM information_schema.tables
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE';
     table_count := cardinality(actual);
-    IF table_count <> 10 OR actual <> expected THEN
-        RAISE EXCEPTION 'Expected exactly ten contract tables, got %: %', table_count, actual;
+    IF table_count <> 14 OR actual <> expected THEN
+        RAISE EXCEPTION 'Expected ten shared contract tables plus four Component 5 tables, got %: %', table_count, actual;
     END IF;
     -- Eight explicitly named secondary indexes plus primary-key/unique indexes.
     IF (SELECT count(*) FROM pg_indexes WHERE schemaname = 'public') < 8 THEN

@@ -12,6 +12,7 @@ Public module: `app.delivery.leases`.
 - `renew(claim, lease_seconds=None) -> DeliveryClaim`: extends only a live current lease.
 - `release_unstarted(claim) -> None`: returns current unstarted work to `PENDING`; callers must only use it before the HTTP executor begins a request.
 - `require_owned(session, claim) -> Delivery`: locks a live owned processing row inside the caller's transaction. The HTTP executor must use it in the same transaction that persists its result/state transition.
+- `finish_claim(session, claim, status, next_attempt_at=None, dlq_reason=None) -> Delivery`: validates ownership and commits a supported `DELIVERED`, `RETRY_WAIT`, or `DLQ` transition within the caller's transaction, releasing the lease fields atomically. Related retry/circuit/DLQ changes belong in that same transaction.
 - `expired_claims(limit=None) -> list[RecoveredLease]`: observes expired leases without mutation.
 - `recover_expired(limit=None) -> list[UUID]`: atomically changes expired claims to immediately due `RETRY_WAIT` and clears owner/lease fields.
 - `WorkerLifecycle(lease_manager)`: tracks claims as unstarted or started, rejects new work during shutdown, releases unstarted work, waits for started work up to the grace period, and leaves unfinished started work leased for recovery.
@@ -61,7 +62,7 @@ The executor must call `mark_started` immediately before starting partner I/O. I
 - Default recovery batch size: 100 expired rows.
 - Candidate scan and recovery limits must be positive; lease duration must be positive.
 - Worker ID must be stable across that worker's process lifetime and no longer than 200 characters.
-- No schema migration, new delivery status, Redis lease, or Docker Compose change was introduced.
+- Component 5 adds endpoint coordination and resolution-audit tables in migration 002; it adds no delivery status, Redis lease, or Docker Compose service.
 
 ## Test and performance evidence
 

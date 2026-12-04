@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, exists, func, not_, or_, select
 from sqlalchemy.sql import Select
 
 from app.delivery.eligibility.exceptions import InvalidEligibilityArgument
@@ -35,7 +35,7 @@ def eligible_delivery_statement(
     *,
     now: datetime,
     tenant_id: UUID | None = None,
-) -> Select[tuple[Delivery]]:
+) -> Select[Delivery]:
     """Build an eligibility query; callers may add ordering/limits for their use case."""
     validate_aware_datetime(now)
     earlier = Delivery.__table__.alias("earlier_delivery")
@@ -48,6 +48,12 @@ def eligible_delivery_statement(
             earlier.c.partition_key == Delivery.partition_key,
             earlier.c.sequence_no < Delivery.sequence_no,
             earlier.c.status != DeliveryStatus.DELIVERED.value,
+            not_(
+                and_(
+                    earlier.c.status == DeliveryStatus.DLQ.value,
+                    earlier.c.operator_resolved_at.is_not(None),
+                )
+            ),
         )
     )
     retry_is_due = or_(
@@ -97,7 +103,7 @@ def eligible_deliveries_by_tenant_statement(
     now: datetime,
     per_tenant_limit: int | None = 1,
     tenant_id: UUID | None = None,
-) -> Select[tuple[Delivery]]:
+) -> Select[Delivery]:
     """Return each tenant's oldest eligible rows, without global FIFO bias."""
     if per_tenant_limit is not None and per_tenant_limit < 1:
         raise InvalidEligibilityArgument("per_tenant_limit must be positive or None")

@@ -101,6 +101,8 @@ All ten tables are created by `migrations/001_shared_foundation.sql`. Times are 
 
 `endpoint_signing_keys.encrypted_secret` stores ciphertext only. Key encryption/decryption material is external runtime configuration and must never be committed. SQL migration/model lengths, defaults, nullability, constraints, and indexes are the executable details.
 
+Component 5's additive `migrations/002_failure_management.sql` owns four additional runtime tables (`endpoint_rate_limit_state`, `endpoint_circuit_breakers`, `endpoint_circuit_failures`, `delivery_resolution_audit`) and two delivery timestamps (`dlq_entered_at`, `operator_resolved_at`). These additions do not change the frozen set of five delivery statuses or the P4 foundation migration. The operator marker lets eligibility clear a DLQ ordering blocker while retaining DLQ as the truthful delivery outcome; its corresponding audit row records the operator, reason, and time.
+
 ### Frozen delivery statuses
 
 Exactly these enum values are valid:
@@ -149,13 +151,13 @@ For a newly accepted event, ingestion writes the immutable event, one delivery p
 
 ## 9. Retry, DLQ, and replay
 
-Delivery applies exponential backoff with jitter, bounded by endpoint retry settings; default maximum attempts is 8. HTTP 429 honors `Retry-After` for that endpoint only. A failed delivery blocks only its endpoint/key; unrelated keys continue. Exhaustion moves the delivery and all later blocked deliveries for that key to DLQ in sequence order. DLQ replay uses the original delivery IDs and original sequence order. Every request attempt has a durable `delivery_attempts` record. Retries and replay are at-least-once, so partners should deduplicate using the stable delivery ID. The system must not claim exactly-once external effects.
+Delivery uses capped exponential backoff with full jitter and endpoint retry settings; `max_attempts` includes the initial request (default 8). HTTP 429 honors and caps `Retry-After` and applies a durable cooldown for that endpoint only. A failed delivery blocks only its endpoint/key; unrelated keys continue. Exhaustion moves the delivery and later pending/retry deliveries for that key to DLQ in sequence order. DLQ replay selects only the earliest unresolved delivery and preserves its original ID and order. An explicit audited operator resolution may release an ordering blocker without marking the delivery as partner-delivered. Every request attempt has a durable `delivery_attempts` record. Retries and replay are at-least-once, so partners should deduplicate using the stable delivery ID. The system must not claim exactly-once external effects.
 
 ## 10. Fairness, limits, and circuit breakers
 
 Fairness is per tenant, implemented as logical per-tenant queues over PostgreSQL delivery rows and fixed-weight DRR. Tenant weight determines quantum; with continuous eligible work and weights 3:1, service should approximate a 3:1 share. A single global FIFO is forbidden. `tenant_scheduling_state` is delivery-plane state. Dynamic latency-aware weights are a future enhancement and cannot replace the fixed baseline.
 
-Rate limiting and circuit breakers are per endpoint. Rate limit settings and breaker thresholds/windows/open durations live with the endpoint. Breaker runtime states are closed, open, and half-open. Redis may accelerate coordination but PostgreSQL remains the source of durable delivery state; Redis loss cannot lose work. Rate limits, breakers, and Retry-After for one endpoint must not stall unrelated endpoints.
+Rate limiting and circuit breakers are per endpoint. Rate limit settings and breaker thresholds/windows/open durations live with the endpoint. Breaker runtime states are closed, open, and half-open. Component 5 coordinates token buckets, 429 cooldowns, breaker state, and half-open probes in PostgreSQL so worker restarts cannot reset decisions; Redis is not required. Rate limits, breakers, and Retry-After for one endpoint must not stall unrelated endpoints.
 
 ## 11. HMAC and key rotation
 
@@ -173,7 +175,7 @@ Frozen decisions in this contract, the migration, status enum, canonical schemas
 
 Deferred from foundation: complete ingestion API; complete delivery worker; DRR execution; dynamic scheduling; retry execution engine; DLQ replay engine; HMAC request execution; circuit-breaker and rate-limiter execution; full mock partner; 100,000-event load test; Kubernetes deployment. Kafka and Redis Compose services, Prometheus instrumentation, and full operational deployment are also runtime work. These features must follow the frozen contract when implemented.
 
-Known limitations: no producer authentication implementation or key provisioning exists yet; API `occurred_at` defaulting is a plane policy; HMAC ciphertext key management and headers need runtime definition; no automated immutable-event trigger is included, so repositories must treat event payloads as append-only; operator resolution workflow needs approval and audit design; this foundation does not deliver events.
+Known limitations: no producer authentication implementation or key provisioning exists yet; API `occurred_at` defaulting is a plane policy; no automated immutable-event trigger is included, so repositories must treat event payloads as append-only. Component 5's additive migration contains endpoint coordination and operator-resolution audit state; the frozen P4 delivery enum and original foundation migration remain unchanged.
 
 ## 14. Required test invariants
 

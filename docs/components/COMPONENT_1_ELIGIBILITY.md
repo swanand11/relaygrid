@@ -28,13 +28,13 @@ A candidate must:
 4. Belong to an active endpoint owned by the same tenant.
 5. Have no earlier actual delivery row for the same tenant, endpoint, and key whose state is unresolved.
 
-Every earlier status except `DELIVERED` is unresolved: `PENDING`, `PROCESSING`, `RETRY_WAIT`, and `DLQ` block later rows. There is no `BLOCKED` status. A DLQ row releases the stream only after it becomes `DELIVERED` through a successful replay or approved resolution represented as delivered by the operator workflow.
+Every earlier status except `DELIVERED` is unresolved: `PENDING`, `PROCESSING`, `RETRY_WAIT`, and unresolved `DLQ` rows block later rows. There is no `BLOCKED` status. Successful replay changes a DLQ row to `DELIVERED`. The audited Component 5 operator-resolution marker explicitly releases a DLQ blocker without falsely recording it as partner-delivered.
 
 The engine trusts `event_streams.contiguous_sequence` to be correctly maintained by ingestion. It does not infer the watermark by scanning events and does not manufacture delivery rows for missing producer events.
 
 ## SQL query strategy
 
-The SQLAlchemy query in `queries.py` keeps `deliveries` as its candidate relation and performs correlated `EXISTS` checks for the event tenant, active endpoint ownership, and producer stream watermark. It filters currently due `PENDING`/`RETRY_WAIT` work and uses a correlated `NOT EXISTS` anti-join for any earlier delivery with status other than `DELIVERED`. PostgreSQL may transform these predicates into semi/anti joins in its plan.
+The SQLAlchemy query in `queries.py` keeps `deliveries` as its candidate relation and performs correlated `EXISTS` checks for the event tenant, active endpoint ownership, and producer stream watermark. It filters currently due `PENDING`/`RETRY_WAIT` work and uses a correlated `NOT EXISTS` anti-join for earlier unresolved deliveries. An operator-resolved DLQ row remains DLQ for audit, but no longer blocks. PostgreSQL may transform these predicates into semi/anti joins in its plan.
 
 The predecessor check only searches actual delivery records. This is necessary for sparse subscriptions: if an endpoint has delivery rows for sequences 1 and 3, there is no synthetic sequence-2 delivery to block 3. The producer watermark still prevents delivery 3 while producer sequence 2 is missing.
 

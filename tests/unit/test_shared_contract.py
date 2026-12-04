@@ -38,6 +38,8 @@ def test_model_table_inventory_and_important_constraints():
         "tenants", "events", "endpoints", "subscriptions", "deliveries",
         "delivery_attempts", "outbox", "tenant_scheduling_state",
         "endpoint_signing_keys", "event_streams",
+        "endpoint_rate_limit_state", "endpoint_circuit_breakers",
+        "endpoint_circuit_failures", "delivery_resolution_audit",
     }
     event_constraints = Base.metadata.tables["events"].constraints
     delivery_constraints = Base.metadata.tables["deliveries"].constraints

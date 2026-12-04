@@ -72,7 +72,10 @@ class LeaseManager:
 
     @staticmethod
     def _db_now(session: Session) -> datetime:
-        return session.scalar(select(func.clock_timestamp()))
+        now = session.scalar(select(func.clock_timestamp()))
+        if now is None:
+            raise RuntimeError("database clock returned no timestamp")
+        return now
 
     @staticmethod
     def _ordering_lock_statement(delivery: Delivery):
@@ -83,6 +86,19 @@ class LeaseManager:
         identity_text = cast(identity, Text)
         lock_key = func.hashtextextended(identity_text, literal(0))
         return select(func.pg_try_advisory_xact_lock(lock_key))
+
+    @staticmethod
+    def lock_ordering_identity(
+        session: Session,
+        *,
+        tenant_id: UUID,
+        partition_key: str,
+        endpoint_id: UUID,
+    ) -> None:
+        """Take the same transaction lock used by claims before state transitions."""
+        identity = func.jsonb_build_array(tenant_id, partition_key, endpoint_id)
+        lock_key = func.hashtextextended(cast(identity, Text), literal(0))
+        session.scalar(select(func.pg_advisory_xact_lock(lock_key)))
 
     def claim_candidate(self, delivery_id: UUID, *, worker_id: str) -> DeliveryClaim | None:
         """Try one candidate; return None if it stopped being eligible or its key is locked."""
@@ -145,6 +161,7 @@ class LeaseManager:
         for _ in range(self.max_candidate_scan):
             with self._session_factory() as session:
                 now = self._db_now(session)
+                candidate: Delivery | None
                 if not attempted:
                     candidate = DeliveryEligibilityService(session).next_eligible(now=now)
                 else:
@@ -235,6 +252,40 @@ class LeaseManager:
         )
         if delivery is None:
             raise ClaimLost(f"claim for delivery {claim.delivery_id} is no longer current")
+        return delivery
+
+    def finish_claim(
+        self,
+        session: Session,
+        claim: DeliveryClaim,
+        *,
+        status: DeliveryStatus,
+        next_attempt_at: datetime | None = None,
+        dlq_reason: str | None = None,
+    ) -> Delivery:
+        """Fence and release a claim as one Component 2 state transition.
+
+        Callers include related state changes in their surrounding transaction.
+        This is the supported path for updating lease columns after completion.
+        """
+        if status not in (DeliveryStatus.RETRY_WAIT, DeliveryStatus.DLQ, DeliveryStatus.DELIVERED):
+            raise ValueError("finish_claim only supports RETRY_WAIT, DLQ, or DELIVERED")
+        delivery = self.require_owned(session, claim)
+        now = self._db_now(session)
+        delivery.status = status
+        delivery.next_attempt_at = next_attempt_at if status == DeliveryStatus.RETRY_WAIT else None
+        delivery.locked_by = None
+        delivery.lease_until = None
+        delivery.updated_at = now
+        if status == DeliveryStatus.DLQ:
+            delivery.dlq_reason = dlq_reason
+            delivery.dlq_entered_at = now
+            delivery.operator_resolved_at = None
+        elif status == DeliveryStatus.DELIVERED:
+            delivery.delivered_at = now
+            delivery.last_error = None
+        elif delivery.operator_resolved_at is None:
+            delivery.dlq_reason = None
         return delivery
 
     def expired_claims(self, *, limit: int | None = None) -> list[RecoveredLease]:

@@ -7,8 +7,20 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
-    Boolean, DateTime, Enum, ForeignKey, Index, Integer, LargeBinary,
-    String, Text, UniqueConstraint, CheckConstraint, func, text,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -113,6 +125,8 @@ class Delivery(Base):
     last_http_status: Mapped[int | None] = mapped_column(Integer)
     last_error: Mapped[str | None] = mapped_column(Text)
     dlq_reason: Mapped[str | None] = mapped_column(Text)
+    dlq_entered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    operator_resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -176,3 +190,58 @@ class EventStream(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), primary_key=True)
     partition_key: Mapped[str] = mapped_column(String(255), primary_key=True)
     contiguous_sequence: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+
+
+class EndpointRateLimitState(Base):
+    __tablename__ = "endpoint_rate_limit_state"
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="CASCADE"), primary_key=True
+    )
+    tokens: Mapped[float] = mapped_column(Float, nullable=False)
+    refilled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EndpointCircuitBreaker(Base):
+    __tablename__ = "endpoint_circuit_breakers"
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="CASCADE"), primary_key=True
+    )
+    state: Mapped[str] = mapped_column(String(16), nullable=False, server_default="CLOSED")
+    opened_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    probe_delivery_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("deliveries.id", ondelete="RESTRICT")
+    )
+    probe_owner_key: Mapped[str | None] = mapped_column(String(255))
+    transitioned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class EndpointCircuitFailure(Base):
+    __tablename__ = "endpoint_circuit_failures"
+    __table_args__ = (Index("ix_endpoint_circuit_failures_window", "endpoint_id", "occurred_at"),)
+    id: Mapped[uuid.UUID] = uuid_pk()
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="CASCADE"), nullable=False
+    )
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class DeliveryResolutionAudit(Base):
+    __tablename__ = "delivery_resolution_audit"
+    __table_args__ = (UniqueConstraint("delivery_id", name="uq_delivery_resolution_audit_delivery"),)
+    id: Mapped[uuid.UUID] = uuid_pk()
+    delivery_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("deliveries.id", ondelete="RESTRICT"), nullable=False
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
+    )
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("endpoints.id", ondelete="RESTRICT"), nullable=False
+    )
+    partition_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    operator_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
