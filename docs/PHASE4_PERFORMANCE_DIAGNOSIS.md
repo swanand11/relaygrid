@@ -71,6 +71,7 @@ Implemented in commit `TBD` (process-scoped engine/session factory):
 - Pool defaults are bounded and configurable: `DB_POOL_SIZE=8`, `DB_MAX_OVERFLOW=4`, `DB_POOL_TIMEOUT_SECONDS=10`, `DB_POOL_RECYCLE_SECONDS=1800`, `DB_POOL_PRE_PING=true`.
 - API lifespan disposes its engine; worker lifespan already disposes its own engine.
 - Prometheus metrics include pool checkouts/check-ins, in-use connections, acquisition failures, checkout timing, and transaction duration. API metrics are exposed at `/metrics`; worker metrics remain at its existing endpoint.
+- API request duration, subscription-resolution duration, and delivery-row construction duration are also exposed with bounded labels (method/path/status only).
 - Sessions remain request/unit-of-work scoped.
 
 Equivalent bounded run: 1,000 Tenant A + 10 Tenant B, concurrency 32.

@@ -1,15 +1,26 @@
 import uuid
+from time import perf_counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from prometheus_client import Histogram
 
 from app.auth.schemas import TenantContext
 from app.models.shared import Delivery, DeliveryStatus, Event, Outbox
 from app.schemas.shared import ProducerEventRequest
 from app.services.subscription_resolution import resolve_subscribed_endpoints
+
+subscription_resolution_duration = Histogram(
+    "relaygrid_subscription_resolution_duration_seconds",
+    "Subscription resolution duration",
+)
+delivery_row_creation_duration = Histogram(
+    "relaygrid_delivery_row_creation_duration_seconds",
+    "Delivery row construction duration",
+)
 
 
 @dataclass(frozen=True)
@@ -68,13 +79,17 @@ def ingest_event(db: Session, tenant: TenantContext, request: ProducerEventReque
                 SET contiguous_sequence = (SELECT MAX(n) FROM contiguous)
                 WHERE tenant_id = :tenant_id AND partition_key = :partition_key
             """), {"tenant_id": tenant.tenant_id, "partition_key": request.order_id})
+            stage_started = perf_counter()
             endpoints = resolve_subscribed_endpoints(db, tenant, request.event_type)
+            subscription_resolution_duration.observe(perf_counter() - stage_started)
+            stage_started = perf_counter()
             deliveries = [Delivery(
                 id=uuid.uuid4(), tenant_id=tenant.tenant_id, event_id=event.id,
                 endpoint_id=endpoint.id, partition_key=request.order_id,
                 sequence_no=request.sequence, status=DeliveryStatus.PENDING,
                 attempt_count=0, next_attempt_at=None,
             ) for endpoint in endpoints]
+            delivery_row_creation_duration.observe(perf_counter() - stage_started)
             db.add_all(deliveries)
             db.add(Outbox(
                 id=uuid.uuid4(), tenant_id=tenant.tenant_id,

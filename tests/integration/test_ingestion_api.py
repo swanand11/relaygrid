@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth.credentials import generate_api_key, hash_api_key
 from app.core.database import get_db
 from app.main import app
-from app.models.shared import Delivery, Endpoint, Event, EventStream, Outbox, Subscription, Tenant
+from app.models.shared import Delivery, Endpoint, Event, EventStream, Outbox, Subscription, Tenant, TenantSchedulingState
 
 
 @pytest.fixture
@@ -37,6 +37,7 @@ def api_db():
         db.query(EventStream).filter(EventStream.tenant_id == tenant_id).delete()
         db.query(Subscription).filter(Subscription.tenant_id == tenant_id).delete()
         db.query(Endpoint).filter(Endpoint.tenant_id == tenant_id).delete()
+        db.query(TenantSchedulingState).filter(TenantSchedulingState.tenant_id == tenant_id).delete()
         db.query(Tenant).filter(Tenant.id == tenant_id).delete()
         db.commit()
     engine.dispose()

@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import Response
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Histogram, generate_latest
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_tenant
@@ -40,6 +40,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Relaygrid Ingestion API", lifespan=lifespan)
+api_request_duration = Histogram("relaygrid_api_request_duration_seconds", "API request duration", ["method", "path", "status"])
+
+
+@app.middleware("http")
+async def measure_request(request, call_next):
+    started = perf_counter()
+    response = await call_next(request)
+    api_request_duration.labels(request.method, request.url.path, str(response.status_code)).observe(perf_counter() - started)
+    return response
 
 
 @app.get("/health")
