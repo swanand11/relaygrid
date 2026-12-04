@@ -19,7 +19,7 @@ db_transaction_duration = Histogram("relaygrid_db_transaction_duration_seconds",
 
 def _pool_settings() -> dict[str, object]:
     return {
-        "pool_size": int(os.getenv("DB_POOL_SIZE", "16")),
+        "pool_size": int(os.getenv("DB_POOL_SIZE", "24")),
         "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "8")),
         "pool_timeout": float(os.getenv("DB_POOL_TIMEOUT_SECONDS", "20")),
         "pool_recycle": int(os.getenv("DB_POOL_RECYCLE_SECONDS", "1800")),

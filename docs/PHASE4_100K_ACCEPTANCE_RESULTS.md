@@ -104,3 +104,22 @@ required before another 100K attempt.
 - 10,000 + 10 at concurrency 64 with fresh tenants: **FAIL**, 9,936/10,010 accepted, 40 HTTP 500 responses and 34 transport errors, 142.46s. Evidence remains in `.phase4a/staged/stage_10000.jsonl`.
 
 The 10k stage failure blocks 100K readiness. No 100K workload was started after this staged failure, and no delivery, ordering, or zero-loss acceptance claim is made.
+
+## RCA and remediation update (2026-12-05)
+
+The failed 10k stage was caused by API database-pool acquisition timeouts: the
+40 HTTP 500 responses aligned with the 20-second pool timeout, followed by 34
+transport `ReadError`s. Database size, stale benchmark rows, and lock waits were
+ruled out as the primary cause. The API and worker defaults were changed from
+`16 + 8` to `24 + 8` connections (bounded overflow, 20-second timeout), for a
+combined maximum of 64 connections against PostgreSQL `max_connections=100`.
+
+Repeat validation using fresh scoped tenants, 16 ordering keys, concurrency 64,
+and 10,000 + 10 submissions produced **10,010/10,010 HTTP 202** responses in
+128.423 seconds. No 500 or transport errors occurred; evidence is preserved in
+`.phase4a/rca/repeat10k.jsonl`.
+
+Status: bounded ingestion remediation **PASS**. HTTPS delivery correlation,
+full reconciliation, Tenant B delivery latency, rolling-worker recovery, and
+the 100K workload remain **NOT RUN / NOT VERIFIED**. Overall Phase 4 acceptance
+remains **INCOMPLETE**.

@@ -61,3 +61,27 @@ comparison and fresh 100K run remain pending; no acceptance claim is made.
 - Stage 3 (10,000 + 10, concurrency 64, fresh tenants): 9,936/10,010 accepted; 40 HTTP 500 responses and 34 transport errors; 142.46s. This stage failed and blocks 100K readiness. Partial evidence is preserved at `.phase4a/staged/stage_10000.jsonl`.
 
 No 100K run should start until the stage-3 500/transport failures are root-caused.
+
+## Root cause and repeat validation (2026-12-05)
+
+Inspection of the preserved stage-3 ledger showed that the 40 HTTP 500 responses
+each took approximately the configured 20-second database pool timeout. The 34
+`ReadError` transport failures began after that timeout burst, so they are
+secondary client failures rather than evidence of stale database data. The
+database was only about 29 MB with five tenants and no lock-wait storm; active
+connections were well below `max_connections=100` outside the saturated API
+request burst. The immediate bottleneck was therefore API connection-pool
+exhaustion at concurrency 64.
+
+The bounded pool was increased conservatively from 16 base connections plus 8
+overflow to 24 base plus 8 overflow for both the API and worker. One API and one
+worker can now use at most 64 connections, leaving 36 connections below the
+PostgreSQL limit for monitoring and administration. No transaction, ordering, or
+delivery semantics changed.
+
+A fresh isolated repeat with the same 10,000 + 10 workload, concurrency 64, and
+16 ordering keys completed with **10,010/10,010 HTTP 202 responses** in
+128.423 seconds, with no HTTP 500 responses and no transport errors. The ledger
+is preserved at `.phase4a/rca/repeat10k.jsonl`. This validates the ingestion
+pool remediation for the bounded workload; it does not constitute 100K or
+end-to-end delivery acceptance.
