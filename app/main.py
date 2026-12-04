@@ -10,6 +10,7 @@ from app.auth.schemas import TenantContext
 from app.core.database import get_db
 from app.schemas.shared import ProducerEventRequest
 from app.services.event_ingestion import EventConflict, ingest_event
+from app.services.subscription_resolution import resolve_subscribed_endpoints
 
 app = FastAPI(title="Relaygrid")
 
@@ -35,7 +36,12 @@ def accept_event(
         result = ingest_event(db, tenant, event)
     except EventConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    return {"event_id": str(result.event.id), "duplicate": result.duplicate}
+    endpoints = resolve_subscribed_endpoints(db, tenant, event.event_type)
+    return {
+        "event_id": str(result.event.id),
+        "duplicate": result.duplicate,
+        "matching_endpoint_ids": [str(endpoint.id) for endpoint in endpoints],
+    }
 
 if __name__ == "__main__":
     import uvicorn
