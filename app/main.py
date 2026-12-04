@@ -1,9 +1,10 @@
-"""Relaygrid API application."""
+"""RelayGrid authenticated ingestion API and transactional outbox publisher."""
+from __future__ import annotations
 
-from typing import Annotated
+import os
 from contextlib import asynccontextmanager
 from threading import Thread
-import os
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy.orm import Session
@@ -13,13 +14,14 @@ from app.auth.schemas import TenantContext
 from app.core.database import get_db, get_session_factory
 from app.schemas.shared import ProducerEventRequest
 from app.services.event_ingestion import EventConflict, ingest_event
-from app.services.outbox_publisher import OutboxPublisher, create_kafka_producer
+from app.services.outbox_publisher import OutboxPublisher
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     publisher = OutboxPublisher(
-        get_session_factory(), None,
+        get_session_factory(),
+        None,
         topic=os.environ.get("KAFKA_OUTBOX_TOPIC", "relaygrid.events"),
     )
     worker = Thread(target=publisher.run, name="outbox-publisher", daemon=True)
@@ -33,16 +35,18 @@ async def lifespan(app: FastAPI):
         publisher.close()
 
 
-app = FastAPI(title="Relaygrid", lifespan=lifespan)
+app = FastAPI(title="Relaygrid Ingestion API", lifespan=lifespan)
 
 
 @app.get("/health")
-def health():
+def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
 @app.get("/v1/producer/tenant")
-def authenticated_tenant(tenant: Annotated[TenantContext, Depends(get_current_tenant)]):
+def authenticated_tenant(
+    tenant: Annotated[TenantContext, Depends(get_current_tenant)],
+) -> dict[str, str]:
     """Small protected surface demonstrating the trusted tenant dependency."""
     return {"tenant_id": str(tenant.tenant_id), "tenant_name": tenant.tenant_name}
 
@@ -52,7 +56,7 @@ def accept_event(
     event: ProducerEventRequest,
     tenant: Annotated[TenantContext, Depends(get_current_tenant)],
     db: Annotated[Session, Depends(get_db)],
-):
+) -> dict[str, object]:
     try:
         result = ingest_event(db, tenant, event)
     except EventConflict as exc:
@@ -61,13 +65,18 @@ def accept_event(
         db.commit()
     except Exception:
         db.rollback()
-        raise HTTPException(status_code=503, detail="Event acceptance temporarily unavailable") from None
+        raise HTTPException(
+            status_code=503,
+            detail="Event acceptance temporarily unavailable",
+        ) from None
     return {
         "event_id": str(result.event.id),
         "duplicate": result.duplicate,
         "delivery_ids": [str(delivery.id) for delivery in result.deliveries],
     }
 
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("APP_PORT", "8000")))

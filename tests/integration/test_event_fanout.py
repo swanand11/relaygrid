@@ -1,14 +1,24 @@
 import os
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.auth.schemas import TenantContext
-from app.models.shared import Delivery, DeliveryStatus, Endpoint, Event, EventStream, Outbox, Subscription, Tenant
+from app.models.shared import (
+    Delivery,
+    DeliveryStatus,
+    Endpoint,
+    Event,
+    EventStream,
+    Outbox,
+    Subscription,
+    Tenant,
+)
 from app.schemas.shared import ProducerEventRequest
-from app.services.event_ingestion import ingest_event
+from app.services.event_ingestion import EventConflict, ingest_event
 
 
 @pytest.fixture
@@ -50,8 +60,8 @@ def add_endpoint(db, tenant_id, name, event_type="ORDER_PAID", active=True, sub_
     return endpoint
 
 
-def event_request(event_id="event-1", key="orders", seq=1):
-    return ProducerEventRequest(event_id=event_id, event_type="ORDER_PAID", order_id=key,
+def event_request(event_id="event-1", key="orders", seq=1, event_type="ORDER_PAID"):
+    return ProducerEventRequest(event_id=event_id, event_type=event_type, order_id=key,
                                 sequence=seq, payload={"ok": True})
 
 
@@ -86,7 +96,11 @@ def test_fanout_outbox_empty_subscriptions_and_idempotency(db_factory, tenant_co
         assert len(db.scalars(select(Delivery).where(Delivery.event_id == accepted.event.id)).all()) == 2
         assert len(db.scalars(select(Outbox).where(Outbox.event_id == accepted.event.id)).all()) == 1
 
-    no_sub = ingest_event(db_factory(), tenant_context, event_request("unmatched", key="other-stream"))
+    no_sub = ingest_event(
+        db_factory(),
+        tenant_context,
+        event_request("unmatched", key="other-stream", event_type="UNMATCHED"),
+    )
     assert no_sub.event is not None and no_sub.deliveries == ()
     with db_factory() as db:
         outbox = db.scalar(select(Outbox).where(Outbox.event_id == no_sub.event.id))
@@ -96,14 +110,26 @@ def test_fanout_outbox_empty_subscriptions_and_idempotency(db_factory, tenant_co
 def test_delivery_insert_failure_rolls_back_event_cursor_and_outbox(db_factory, tenant_context):
     with db_factory() as db:
         endpoint = add_endpoint(db, tenant_context.tenant_id, "collision")
+        existing_event = Event(
+            id=uuid.uuid4(),
+            tenant_id=tenant_context.tenant_id,
+            producer_event_id="existing-collision",
+            partition_key="atomic",
+            sequence_no=1,
+            event_type="ORDER_PAID",
+            payload={},
+            occurred_at=datetime.now(UTC),
+        )
+        db.add(existing_event)
+        db.flush()
         db.add(Delivery(id=uuid.uuid4(), tenant_id=tenant_context.tenant_id,
-                        event_id=uuid.uuid4(), endpoint_id=endpoint.id,
+                        event_id=existing_event.id, endpoint_id=endpoint.id,
                         partition_key="atomic", sequence_no=1, status=DeliveryStatus.PENDING,
                         attempt_count=0))
         db.commit()
     # Force the endpoint/partition/sequence unique constraint during the fan-out insert.
     req = event_request("atomic-event", key="atomic", seq=1)
-    with pytest.raises(Exception):
+    with pytest.raises(EventConflict):
         ingest_event(db_factory(), tenant_context, req)
     with db_factory() as db:
         assert db.scalar(select(Event).where(Event.tenant_id == tenant_context.tenant_id,

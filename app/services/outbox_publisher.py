@@ -4,14 +4,13 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from threading import Event
 from typing import Protocol
 
-from sqlalchemy import select, text, update, func
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.shared import Outbox
@@ -38,7 +37,7 @@ def claim_batch(factory: sessionmaker[Session], *, batch_size: int = 100,
     if batch_size < 1 or lease_seconds < 1:
         raise ValueError("batch_size and lease_seconds must be positive")
     token = uuid.uuid4()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with factory() as session, session.begin():
         rows = session.scalars(
             select(Outbox)
@@ -144,10 +143,26 @@ class OutboxPublisher:
 def create_kafka_producer() -> Producer:
     from kafka import KafkaProducer
 
-    return KafkaProducer(
-        bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"),
-        acks="all", retries=10, max_in_flight_requests_per_connection=1,
-        request_timeout_ms=int(float(os.getenv("KAFKA_DELIVERY_TIMEOUT", "30")) * 1000),
-        delivery_timeout_ms=int(float(os.getenv("KAFKA_DELIVERY_TIMEOUT", "30")) * 1000),
-        api_version_auto_timeout_ms=5000,
+    return KafkaProducerAdapter(
+        KafkaProducer(
+            bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"),
+            acks="all", retries=10, max_in_flight_requests_per_connection=1,
+            request_timeout_ms=int(float(os.getenv("KAFKA_DELIVERY_TIMEOUT", "30")) * 1000),
+            delivery_timeout_ms=int(float(os.getenv("KAFKA_DELIVERY_TIMEOUT", "30")) * 1000),
+            api_version_auto_timeout_ms=5000,
+        )
     )
+
+
+class KafkaProducerAdapter:
+    """Adapt kafka-python's asynchronous future to the publisher's ack contract."""
+
+    def __init__(self, producer) -> None:
+        self._producer = producer
+
+    def send(self, topic: str, *, key: bytes, value: bytes, timeout: float) -> object:
+        future = self._producer.send(topic, key=key, value=value)
+        return future.get(timeout=timeout)
+
+    def close(self, timeout: float | None = None) -> None:
+        self._producer.close(timeout=timeout)

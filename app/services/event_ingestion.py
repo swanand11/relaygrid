@@ -1,14 +1,13 @@
-from dataclasses import dataclass
-from contextlib import nullcontext
-from datetime import datetime, timezone
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.schemas import TenantContext
-from app.models.shared import Delivery, DeliveryStatus, Event, EventStream, Outbox
+from app.models.shared import Delivery, DeliveryStatus, Event, Outbox
 from app.schemas.shared import ProducerEventRequest
 from app.services.subscription_resolution import resolve_subscribed_endpoints
 
@@ -31,7 +30,7 @@ def ingest_event(db: Session, tenant: TenantContext, request: ProducerEventReque
     including first writers. The event uniqueness constraints arbitrate
     producer-ID races; the transaction is rolled back before conflict lookup.
     """
-    occurred_at = request.occurred_at or datetime.now(timezone.utc)
+    occurred_at = request.occurred_at or datetime.now(UTC)
     event = Event(
         id=uuid.uuid4(), tenant_id=tenant.tenant_id,
         producer_event_id=request.event_id, partition_key=request.order_id,
@@ -81,8 +80,8 @@ def ingest_event(db: Session, tenant: TenantContext, request: ProducerEventReque
                 id=uuid.uuid4(), tenant_id=tenant.tenant_id,
                 event_id=event.id, message_type="EVENT_ACCEPTED",
             ))
-        return IngestResult(event=event, duplicate=False)
-    except IntegrityError as exc:
+        return IngestResult(event=event, duplicate=False, deliveries=tuple(deliveries))
+    except IntegrityError:
         db.rollback()
         existing_id = db.scalar(select(Event).where(
             Event.tenant_id == tenant.tenant_id,

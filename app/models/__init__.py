@@ -1,7 +1,38 @@
 """Shared SQLAlchemy data models."""
 from app.models.shared import (
-    Base, DeliveryStatus, Tenant, Event, Endpoint, Subscription, Delivery,
-    DeliveryAttempt, Outbox, TenantSchedulingState, EndpointSigningKey, EventStream,
+    Base,
+    Delivery,
+    DeliveryAttempt,
+    DeliveryResolutionAudit,
+    DeliveryStatus,
+    Endpoint,
+    EndpointCircuitBreaker,
+    EndpointCircuitFailure,
+    EndpointRateLimitState,
+    EndpointSigningKey,
+    Event,
+    EventStream,
+    Outbox,
+    Subscription,
+    Tenant,
+    TenantSchedulingState,
 )
 
-__all__ = ["Base", "DeliveryStatus", "Tenant", "Event", "Endpoint", "Subscription", "Delivery", "DeliveryAttempt", "Outbox", "TenantSchedulingState", "EndpointSigningKey", "EventStream"]
+__all__ = [
+    "Base",
+    "Delivery",
+    "DeliveryAttempt",
+    "DeliveryResolutionAudit",
+    "DeliveryStatus",
+    "Endpoint",
+    "EndpointCircuitBreaker",
+    "EndpointCircuitFailure",
+    "EndpointRateLimitState",
+    "EndpointSigningKey",
+    "Event",
+    "EventStream",
+    "Outbox",
+    "Subscription",
+    "Tenant",
+    "TenantSchedulingState",
+]

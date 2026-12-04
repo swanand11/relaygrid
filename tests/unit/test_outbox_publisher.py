@@ -1,7 +1,10 @@
 import uuid
-from datetime import datetime, timedelta, timezone
 
-from app.services.outbox_publisher import ClaimedOutbox, OutboxPublisher
+from app.services.outbox_publisher import (
+    ClaimedOutbox,
+    KafkaProducerAdapter,
+    OutboxPublisher,
+)
 
 
 class FakeProducer:
@@ -34,7 +37,6 @@ def test_ack_before_marking_and_failure_does_not_mark(monkeypatch):
     order = []
     monkeypatch.setattr("app.services.outbox_publisher.mark_published", lambda factory, c: order.append("mark") or True)
     monkeypatch.setattr("app.services.outbox_publisher.release_claim", lambda factory, c: order.append("release") or True)
-    producer = FakeProducer()
     class OrderedProducer(FakeProducer):
         def send(self, *args, **kwargs):
             order.append("ack")
@@ -64,3 +66,22 @@ def test_publisher_closes_producer():
     producer = FakeProducer()
     OutboxPublisher(None, producer, topic="topic").close()
     assert producer.closed
+
+
+def test_kafka_adapter_waits_for_broker_ack_with_bounded_timeout():
+    calls = []
+
+    class Future:
+        def get(self, *, timeout):
+            calls.append(("ack", timeout))
+            return "metadata"
+
+    class AsyncKafkaProducer:
+        def send(self, topic, *, key, value):
+            calls.append(("send", topic, key, value))
+            return Future()
+
+    adapter = KafkaProducerAdapter(AsyncKafkaProducer())
+    result = adapter.send("relaygrid.events", key=b"k", value=b"v", timeout=2.5)
+    assert result == "metadata"
+    assert calls == [("send", "relaygrid.events", b"k", b"v"), ("ack", 2.5)]

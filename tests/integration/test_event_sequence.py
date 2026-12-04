@@ -30,9 +30,9 @@ def identity(pg_session_factory):
         db.commit()
     yield TenantContext(tenant_id=tenant_id, tenant_name="sequence-test", base_weight=1)
     with pg_session_factory() as db:
-        db.query(Event).filter(Event.tenant_id == tenant_id).delete()
         db.query(Outbox).filter(Outbox.tenant_id == tenant_id).delete()
         db.query(Delivery).filter(Delivery.tenant_id == tenant_id).delete()
+        db.query(Event).filter(Event.tenant_id == tenant_id).delete()
         db.query(EventStream).filter(EventStream.tenant_id == tenant_id).delete()
         db.query(Tenant).filter(Tenant.id == tenant_id).delete()
         db.commit()
@@ -78,6 +78,7 @@ def test_streams_are_isolated_by_partition_and_tenant(pg_session_factory, identi
         assert db.get(EventStream, (identity.tenant_id, "stream")).contiguous_sequence == 0
         assert db.get(EventStream, (identity.tenant_id, "other-key")).contiguous_sequence == 1
         assert db.get(EventStream, (other.tenant_id, "stream")).contiguous_sequence == 1
+        db.query(Outbox).filter(Outbox.tenant_id == other.tenant_id).delete()
         db.query(Event).filter(Event.tenant_id == other.tenant_id).delete()
         db.query(EventStream).filter(EventStream.tenant_id == other.tenant_id).delete()
         db.query(Tenant).filter(Tenant.id == other.tenant_id).delete()

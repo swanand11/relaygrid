@@ -8,11 +8,36 @@ All application dependencies, migrations, verification, and tests run in Docker 
 
 ```sh
 cp .env.example .env
+# Set ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 in .env to the output of: openssl rand -base64 32
 docker compose up -d --build postgres kafka kafka-init
 ./scripts/migrate.sh
+docker compose run --rm app alembic upgrade head
 ./scripts/verify-db.sh
 ./scripts/test.sh
+docker compose up -d --build app delivery-worker prometheus
 ```
+
+The `app` service runs the authenticated ingestion API and its transactional
+outbox publisher. The separate `delivery-worker` service runs the delivery
+runtime and uses PostgreSQL as its durable work source. The worker does not
+depend on Kafka; the API publisher uses the `relaygrid.events` topic. Worker
+defaults are documented in `.env.example`; set
+`ENDPOINT_SIGNING_ENCRYPTION_KEY_B64` before starting the worker. Keep that key
+stable and back it up securely because it decrypts stored endpoint signing
+secrets.
+
+API, worker status, and monitoring:
+
+- Ingestion API health: `http://localhost:8000/health`
+- Worker liveness: `http://localhost:8001/health/live`
+- Worker readiness: `http://localhost:8001/health/ready`
+- Worker metrics: `http://localhost:8001/metrics`
+- Prometheus UI: `http://localhost:9090` (scrapes `delivery-worker:8001/metrics`)
+
+Prometheus uses the official `prom/prometheus:v3.13.5` image and stores its
+time-series data in the `prometheus_data` volume. Override `APP_HOST_PORT`,
+`WORKER_HOST_PORT`, or `PROMETHEUS_HOST_PORT` in `.env` if a host port is
+occupied.
 
 ### PostgreSQL access
 
@@ -25,7 +50,7 @@ Kafka runs in single-node KRaft mode; no Zookeeper is used. Compose creates the 
 - From another Compose container: `kafka:9092`
 - From the host: `localhost:${KAFKA_HOST_PORT}` (default `localhost:29092`)
 
-The app container receives `KAFKA_BOOTSTRAP_SERVERS=kafka:9092` and `KAFKA_OUTBOX_TOPIC=relaygrid.events`. Override `KAFKA_HOST_PORT` in `.env` to avoid a host port conflict. `KAFKA_CLUSTER_ID` is the stable single-node KRaft cluster ID; keep it unchanged while retaining `kafka_data`.
+The API container receives `KAFKA_BOOTSTRAP_SERVERS=kafka:9092` and `KAFKA_OUTBOX_TOPIC=relaygrid.events`. Override `KAFKA_HOST_PORT` in `.env` to avoid a host port conflict. `KAFKA_CLUSTER_ID` is the stable single-node KRaft cluster ID; keep it unchanged while retaining `kafka_data`.
 
 Verify readiness and topic creation:
 
@@ -49,7 +74,7 @@ docker compose up -d --build postgres kafka kafka-init
 ./scripts/verify-db.sh
 ```
 
-The database migration is safe to rerun, including after a partial bootstrap. The verifier checks the ten tables, required constraints and indexes, and exact status enum. The pytest suite runs in the app container. Redis and the ingestion/delivery planes are not part of this infrastructure-only setup yet.
+The SQL migrations are safe to rerun, including after a partial bootstrap. The verifier checks the shared tables, constraints, indexes, and exact status enum; Alembic adds the outbox claim lease columns. The pytest suite runs in the API image. Redis is not part of this local stack.
 
 No host Python, `psql`, or separately managed database is required. Do not put production secrets in source control.
 

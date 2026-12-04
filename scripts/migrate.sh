@@ -1,3 +1,6 @@
 #!/bin/sh
 set -eu
-exec docker compose run --rm app sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_shared_foundation.sql'
+
+docker compose up -d postgres
+docker compose exec -T postgres psql -U relaygrid -d relaygrid -v ON_ERROR_STOP=1 < migrations/001_shared_foundation.sql
+docker compose exec -T postgres psql -U relaygrid -d relaygrid -v ON_ERROR_STOP=1 < migrations/002_failure_management.sql
