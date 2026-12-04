@@ -4,19 +4,25 @@
 
 - Unit plus harness suite after this phase: **69 passed, 1 warning**.
 - The previously validated isolated Docker suite was **167 passed, 9 skipped, 1 warning** before this audit-only change.
+- Final full Docker correctness suite after restoring TCP access: **170 passed, 9 skipped, 1 warning** in 44.69 seconds.
 - Real broker-backed ingestion-to-worker test: passed, including two-endpoint fan-out, duplicate producer submission, duplicate Kafka notification, stable delivery IDs, and durable `DELIVERED` state.
 - Harness tests: **3 passed, 1 upstream Starlette/httpx deprecation warning**.
 - Mock partner Compose image built and service health returned HTTP 200.
 - API and worker health endpoints returned HTTP 200; worker metrics exposed readiness; Prometheus target reported `up`.
 - Compose configuration and conflict-marker checks passed.
 
-The attempted full suite against the default Compose PostgreSQL volume produced
-**77 passed, 9 skipped, 93 errors** because that pre-existing volume rejects the
-configured `relaygrid-local` password. The failures are connection setup errors,
-not assertion failures. The isolated Compose project used for the prior full
-suite remains the valid database-backed verification environment; it should be
-recreated with `./scripts/test-e2e.sh` or an equivalent isolated project before
-rerunning all PostgreSQL tests.
+The existing PostgreSQL volume initially rejected the configured
+`relaygrid-local` password. Local socket access as the existing `relaygrid`
+superuser confirmed the database and roles were intact. With explicit approval,
+the only database change made was:
+
+```sql
+ALTER ROLE relaygrid PASSWORD 'relaygrid-local';
+```
+
+No volume, database, table, role, authentication rule, or application data was
+deleted or recreated. TCP access was then verified and the final full suite
+passed with the counts above.
 
 ## Coverage interpretation
 
