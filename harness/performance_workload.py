@@ -83,7 +83,7 @@ async def _submit_one(client: httpx.AsyncClient, api_url: str, api_key: str,
 
 
 async def run_workload(api_url: str, tenants: dict[str, str], counts: dict[str, int],
-                       ledger_path: str, *, concurrency: int = 64, orders: int = 1,
+                       ledger_path: str, *, concurrency: int = 64, orders: int = 16,
                        request_rate: float = 0.0) -> dict[str, int | float]:
     ledger = MeasurementLedger(ledger_path)
     queue: asyncio.Queue[EventMeasurement] = asyncio.Queue()
@@ -116,7 +116,7 @@ if __name__ == "__main__":
     parser.add_argument("--url", required=True); parser.add_argument("--tenant-a-key", required=True)
     parser.add_argument("--tenant-b-key", required=True); parser.add_argument("--ledger", default="phase4a-events.jsonl")
     parser.add_argument("--tenant-a-events", type=int, default=100000); parser.add_argument("--tenant-b-events", type=int, default=10)
-    parser.add_argument("--concurrency", type=int, default=64); parser.add_argument("--orders", type=int, default=1)
+    parser.add_argument("--concurrency", type=int, default=64); parser.add_argument("--orders", type=int, default=16)
     args = parser.parse_args()
     result = asyncio.run(run_workload(args.url, {"A": args.tenant_a_key, "B": args.tenant_b_key},
         {"A": args.tenant_a_events, "B": args.tenant_b_events}, args.ledger,

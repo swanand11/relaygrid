@@ -63,6 +63,17 @@ Risks: changing engine lifetime or pool sizing can expose leaked sessions or inc
 
 The full acceptance workload must remain **NOT RUN** until this remediation and measurement plan is reviewed and implemented.
 
+## RCA follow-up: synthetic single-key serialization
+
+The harness default previously generated every event for a tenant on one
+`order_id` (`orders=1`). The ingestion contract correctly serializes updates to
+one `(tenant, partition_key)` stream, so a 1,000 + 10 run with concurrency 32
+and the worker paused still took 66.79 seconds. This reproduced the bottleneck
+without scheduler or delivery contention and is expected ordering behavior, not
+a lock bug. The harness default is now 16 independent ordering keys, preserving
+per-key ordering while measuring independent-key progress. The workload reports
+the configured key count explicitly.
+
 ## Pool-reuse remediation comparison (2026-12-05)
 
 Implemented in commit `TBD` (process-scoped engine/session factory):
