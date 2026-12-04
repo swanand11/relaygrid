@@ -94,6 +94,13 @@ The API and worker now use process-scoped SQLAlchemy engines with bounded config
 
 The 100,000 + 10 workload and rolling deployment acceptance remain **NOT RUN**.
 
+## Follow-up validation
+
+- Integration API fixture teardown now removes `tenant_scheduling_state` before its parent tenant, scoped to the generated test tenant. The targeted ingestion, unit, and harness suites pass: **77 passed, 1 warning**.
+- Complete integration execution reached a known flaky concurrent scheduler test failure; rerunning that isolated test passed (`1 passed`). No production scheduler change was made.
+- API metrics now include request duration, transaction duration, subscription resolution, and delivery-row construction. Pool metrics remain bounded and exposed without event or partition labels.
+- No larger staged workload or full acceptance workload was started after this validation; Phase 4 remains **NOT RUN**.
+
 ## Final-gap verification (2026-12-05)
 
 - Added `hard_terminate_worker`, which invokes Docker Compose `kill -s SIGKILL delivery-worker` and starts a replacement. This is distinct from graceful shutdown.
