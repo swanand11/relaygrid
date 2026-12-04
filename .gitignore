@@ -13,3 +13,4 @@ htmlcov/
 .nox/
 .cache/
 .hypothesis/
+.env.example
