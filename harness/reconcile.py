@@ -15,6 +15,17 @@ def load_ledger(path):
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
+def summarize_receipts(expected_delivery_ids: set[str], receipts: list[dict]) -> dict:
+    counts = Counter(row.get("delivery_id") for row in receipts if row.get("delivery_id"))
+    observed = set(counts)
+    return {
+        "expected": len(expected_delivery_ids),
+        "unique_received": len(observed),
+        "missing": sorted(expected_delivery_ids - observed),
+        "duplicate_attempts": sum(max(0, count - 1) for count in counts.values()),
+    }
+
+
 def reconcile(database_url: str, ledger_path: str, receipts_path: str) -> dict:
     ledger = load_ledger(ledger_path)
     receipts = json.loads(Path(receipts_path).read_text()).get("requests", [])

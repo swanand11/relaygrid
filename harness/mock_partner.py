@@ -94,6 +94,9 @@ async def configure(endpoint: str, request: Request):
         elif hasattr(current, key): setattr(current, key, value)
     if "keys" in values:
         secrets[endpoint] = {k: (v.encode(), None) for k, v in values["keys"].items()}
+    if "keys_b64" in values:
+        import base64
+        secrets[endpoint] = {k: (base64.b64decode(v), None) for k, v in values["keys_b64"].items()}
     return {"endpoint": endpoint, "behavior": current.__dict__ | {"rng": None}}
 
 

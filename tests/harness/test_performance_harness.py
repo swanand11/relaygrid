@@ -2,7 +2,7 @@ import asyncio, json
 from pathlib import Path
 from harness.performance_workload import MeasurementLedger, EventMeasurement, event_stream
 from harness.ordering_checker import check_ordering
-from harness.reconcile import load_ledger
+from harness.reconcile import load_ledger, summarize_receipts
 from harness import rolling_controller
 
 
@@ -37,3 +37,9 @@ def test_rolling_controller_records_lifecycle(monkeypatch):
     assert [x["action"] for x in events] == ["stop_graceful_start", "stop_graceful_complete", "replacement_start", "replacement_started"]
     assert calls == [("docker", "compose", "-p", "test-project", "stop", "-t", "7", "delivery-worker"),
                      ("docker", "compose", "-p", "test-project", "up", "-d", "delivery-worker")]
+
+
+def test_reconciliation_detects_injected_missing_and_duplicate_receipts():
+    result = summarize_receipts({"d1", "d2"}, [{"delivery_id": "d1"}, {"delivery_id": "d1"}])
+    assert result["missing"] == ["d2"]
+    assert result["duplicate_attempts"] == 1

@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.auth.credentials import generate_api_key, hash_api_key
-from app.models import DeliveryAttempt, Endpoint, EndpointSigningKey, Event, Delivery, Outbox, Subscription, Tenant, EventStream
+from app.models import DeliveryAttempt, Endpoint, EndpointSigningKey, Event, Delivery, Outbox, Subscription, Tenant, EventStream, TenantSchedulingState
 
 
 def encrypt(key: bytes, endpoint_id: uuid.UUID, key_id: str, secret: bytes) -> bytes:
@@ -63,6 +63,7 @@ def teardown(url: str, input_path: str):
         session.query(Subscription).filter(Subscription.tenant_id.in_(tenant_ids)).delete(synchronize_session=False)
         session.query(EndpointSigningKey).filter(EndpointSigningKey.endpoint_id.in_(endpoint_ids)).delete(synchronize_session=False)
         session.query(Endpoint).filter(Endpoint.id.in_(endpoint_ids)).delete(synchronize_session=False)
+        session.query(TenantSchedulingState).filter(TenantSchedulingState.tenant_id.in_(tenant_ids)).delete(synchronize_session=False)
         session.query(Tenant).filter(Tenant.id.in_(tenant_ids)).delete(synchronize_session=False); session.commit()
     print(json.dumps({"removed_tenants": [str(x) for x in tenant_ids]}))
 
