@@ -8,11 +8,31 @@ All application dependencies, migrations, verification, and tests run in Docker 
 
 ```sh
 cp .env.example .env
+# Set ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 in .env to the output of: openssl rand -base64 32
 docker compose up -d --build postgres kafka kafka-init
 ./scripts/migrate.sh
 ./scripts/verify-db.sh
 ./scripts/test.sh
+docker compose up -d --build app prometheus
 ```
+
+The delivery worker is the `app` service. It uses PostgreSQL as its durable
+work source and does not require Kafka to dispatch deliveries. The outbox topic
+remains `relaygrid.events` for the publisher. Worker defaults are documented in
+`.env.example`; set `ENDPOINT_SIGNING_ENCRYPTION_KEY_B64` before starting the
+worker. Keep that key stable and back it up securely because it decrypts stored
+endpoint signing secrets.
+
+Worker status and monitoring:
+
+- Liveness: `http://localhost:8000/health/live`
+- Readiness: `http://localhost:8000/health/ready`
+- Worker metrics: `http://localhost:8000/metrics`
+- Prometheus UI: `http://localhost:9090` (scrapes `app:8000/metrics`)
+
+Prometheus uses the official `prom/prometheus:v3.13.5` image and stores its
+time-series data in the `prometheus_data` volume. Override `WORKER_HOST_PORT`
+or `PROMETHEUS_HOST_PORT` in `.env` if either host port is occupied.
 
 ### PostgreSQL access
 
@@ -49,6 +69,6 @@ docker compose up -d --build postgres kafka kafka-init
 ./scripts/verify-db.sh
 ```
 
-The database migration is safe to rerun, including after a partial bootstrap. The verifier checks the ten tables, required constraints and indexes, and exact status enum. The pytest suite runs in the app container. Redis and the ingestion/delivery planes are not part of this infrastructure-only setup yet.
+The database migration is safe to rerun, including after a partial bootstrap. The verifier checks the ten tables, required constraints and indexes, and exact status enum. The pytest suite runs in the app container. Redis and the ingestion plane are not part of this local stack yet.
 
 No host Python, `psql`, or separately managed database is required. Do not put production secrets in source control.

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 from uuid import UUID
 
 from app.delivery.leases.exceptions import ClaimLost, WorkerStopping
@@ -20,8 +20,14 @@ class ShutdownReport:
 class WorkerLifecycle:
     """Stop new claims, release never-started work, and wait for active work."""
 
-    def __init__(self, lease_manager: LeaseManager) -> None:
+    def __init__(
+        self,
+        lease_manager: LeaseManager,
+        *,
+        claim_provider: Callable[..., DeliveryClaim | None] | None = None,
+    ) -> None:
         self._lease_manager = lease_manager
+        self._claim_provider = claim_provider or lease_manager.claim_next
         self._condition = threading.Condition()
         self._accepting = True
         self._claims: dict[UUID, tuple[DeliveryClaim, bool]] = {}
@@ -37,7 +43,7 @@ class WorkerLifecycle:
         with self._condition:
             if not self._accepting:
                 return None
-            claim = self._lease_manager.claim_next(worker_id=worker_id)
+            claim = self._claim_provider(worker_id=worker_id)
             if claim is not None:
                 self._claims[claim.delivery_id] = (claim, False)
             return claim
@@ -53,6 +59,19 @@ class WorkerLifecycle:
 
     def finished(self, claim: DeliveryClaim) -> None:
         """Remove an in-flight claim after its result is durably recorded."""
+        with self._condition:
+            tracked = self._claims.get(claim.delivery_id)
+            if tracked is None or tracked[0].owner_key != claim.owner_key:
+                raise ClaimLost(f"claim for delivery {claim.delivery_id} is not active here")
+            del self._claims[claim.delivery_id]
+            self._condition.notify_all()
+
+    def detach_unfinished(self, claim: DeliveryClaim) -> None:
+        """Free local capacity while leaving the durable lease to expire.
+
+        Use only when result persistence failed. The delivery remains protected
+        by its database lease and can be recovered after expiry.
+        """
         with self._condition:
             tracked = self._claims.get(claim.delivery_id)
             if tracked is None or tracked[0].owner_key != claim.owner_key:

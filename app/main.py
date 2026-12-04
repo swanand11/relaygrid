@@ -1,4 +1,135 @@
-"""Application entrypoint placeholder for the shared foundation commit."""
+"""FastAPI worker process with health and Prometheus endpoints."""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+
+from fastapi import FastAPI, HTTPException, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import sessionmaker
+
+from app.delivery.executor import AesGcmSecretDecryptor, HttpDeliveryExecutor
+from app.delivery.failures import FailureManager, PrometheusFailureMetrics
+from app.delivery.leases import LeaseManager, WorkerLifecycle
+from app.delivery.scheduling import TenantFairScheduler
+from app.delivery.worker.config import WorkerConfig
+from app.delivery.worker.metrics import WorkerPrometheusMetrics
+from app.delivery.worker.runtime import WorkerRuntime
+
+
+class _JsonLogFormatter(logging.Formatter):
+    _standard_fields = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        payload.update({
+            key: value for key, value in record.__dict__.items()
+            if key not in self._standard_fields and not key.startswith("_")
+        })
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, default=str, separators=(",", ":"))
+
+
+_handler = logging.StreamHandler()
+_handler.setFormatter(_JsonLogFormatter())
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    handlers=[_handler],
+    force=True,
+)
+logger = logging.getLogger(__name__)
+
+
+def create_runtime(config: WorkerConfig | None = None) -> tuple[WorkerRuntime, Engine]:
+    config = config or WorkerConfig.from_environment()
+    config.validate()
+    engine = create_engine(config.database_url, pool_pre_ping=True, pool_size=config.max_in_flight + 4)
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+    metrics = WorkerPrometheusMetrics()
+    leases = LeaseManager(
+        session_factory,
+        lease_seconds=config.lease_seconds,
+        recovery_batch_size=config.recovery_batch_size,
+    )
+    scheduler = TenantFairScheduler(session_factory, leases, metrics=metrics)
+    failures = FailureManager(
+        session_factory,
+        leases,
+        metrics=PrometheusFailureMetrics(),
+    )
+    executor = HttpDeliveryExecutor(
+        session_factory,
+        leases,
+        AesGcmSecretDecryptor(base64.b64decode(config.signing_key_b64, validate=True)),
+        total_timeout_seconds=config.http_timeout_seconds,
+        lease_renew_interval_seconds=config.lease_renew_interval_seconds,
+        metrics=metrics,
+    )
+    lifecycle = WorkerLifecycle(
+        leases,
+        claim_provider=lambda *, worker_id: scheduler.claim_next(worker_id=worker_id),
+    )
+
+    def ping_database() -> None:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+    runtime = WorkerRuntime(
+        config, leases, scheduler, failures, executor,
+        lifecycle=lifecycle, ping_database=ping_database,
+    )
+    return runtime, engine
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config = WorkerConfig.from_environment()
+    runtime, engine = create_runtime(config)
+    app.state.runtime = runtime
+    app.state.engine = engine
+    try:
+        await runtime.start()
+        yield
+    finally:
+        await runtime.stop()
+        engine.dispose()
+
+
+app = FastAPI(title="Relaygrid Delivery Worker", lifespan=lifespan)
+
+
+@app.get("/health/live")
+async def live() -> dict[str, str]:
+    return {"status": "live"}
+
+
+@app.get("/health/ready")
+async def ready() -> dict[str, str]:
+    runtime = getattr(app.state, "runtime", None)
+    if runtime is None or not runtime.ready:
+        raise HTTPException(status_code=503, detail="worker is not ready")
+    return {"status": "ready"}
+
+
+@app.get("/metrics")
+async def metrics() -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
 
 if __name__ == "__main__":
-    raise SystemExit("Relaygrid planes are not implemented in the foundation commit.")
+    import uvicorn
+
+    selected = WorkerConfig.from_environment()
+    uvicorn.run(app, host=selected.host, port=selected.port, log_config=None)

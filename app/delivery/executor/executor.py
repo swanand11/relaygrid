@@ -105,6 +105,8 @@ class ExecutorMetrics(Protocol):
         response_truncated: bool,
     ) -> None: ...
 
+    def observe_lease_renewal(self, *, succeeded: bool) -> None: ...
+
 
 @dataclass(frozen=True, slots=True)
 class _SigningKey:
@@ -655,10 +657,12 @@ class HttpDeliveryExecutor:
             try:
                 await asyncio.to_thread(self._lease_manager.renew, claim)
             except ClaimLost:
+                self._record_lease_renewal(False)
                 if not failure.done():
                     failure.set_result(OutcomeCategory.CLAIM_LOST)
                 return
             except Exception:
+                self._record_lease_renewal(False)
                 logger.error(
                     "delivery lease renewal failed",
                     extra={"delivery_id": str(claim.delivery_id)},
@@ -666,6 +670,13 @@ class HttpDeliveryExecutor:
                 if not failure.done():
                     failure.set_result(OutcomeCategory.LEASE_RENEWAL_FAILURE)
                 return
+            else:
+                self._record_lease_renewal(True)
+
+    def _record_lease_renewal(self, succeeded: bool) -> None:
+        callback = getattr(self._metrics, "observe_lease_renewal", None)
+        if callback is not None:
+            callback(succeeded=succeeded)
 
     async def _perform_request(
         self, request: httpx.Request, secrets: tuple[bytes, ...], started: float

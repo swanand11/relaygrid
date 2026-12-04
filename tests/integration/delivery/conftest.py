@@ -33,6 +33,8 @@ def pg_session_factory():
         session.commit()
         return session
 
+    session_factory.schema = schema  # type: ignore[attr-defined]
+
     try:
         yield session_factory
     finally:

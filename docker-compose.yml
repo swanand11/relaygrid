@@ -60,19 +60,52 @@ services:
       DATABASE_URL: postgresql+psycopg://relaygrid:${POSTGRES_PASSWORD:-relaygrid-local}@postgres:5432/relaygrid
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_OUTBOX_TOPIC: relaygrid.events
+      ENDPOINT_SIGNING_ENCRYPTION_KEY_B64: ${ENDPOINT_SIGNING_ENCRYPTION_KEY_B64:-}
+      WORKER_MAX_IN_FLIGHT: ${WORKER_MAX_IN_FLIGHT:-16}
+      WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-30}
+      WORKER_LEASE_RENEW_INTERVAL_SECONDS: ${WORKER_LEASE_RENEW_INTERVAL_SECONDS:-8}
+      WORKER_HTTP_TIMEOUT_SECONDS: ${WORKER_HTTP_TIMEOUT_SECONDS:-20}
+      WORKER_SHUTDOWN_GRACE_SECONDS: ${WORKER_SHUTDOWN_GRACE_SECONDS:-30}
+      WORKER_RECOVERY_INTERVAL_SECONDS: ${WORKER_RECOVERY_INTERVAL_SECONDS:-5}
+      WORKER_RECOVERY_BATCH_SIZE: ${WORKER_RECOVERY_BATCH_SIZE:-100}
+      WORKER_POLL_MIN_SECONDS: ${WORKER_POLL_MIN_SECONDS:-0.05}
+      WORKER_POLL_MAX_SECONDS: ${WORKER_POLL_MAX_SECONDS:-0.5}
+      WORKER_HOST: 0.0.0.0
+      WORKER_PORT: 8000
     depends_on:
       postgres:
         condition: service_healthy
-      kafka:
-        condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
+    ports:
+      - "${WORKER_HOST_PORT:-8000}:8000"
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-35s}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
     volumes:
       - ./migrations:/app/migrations:ro
       - ./scripts:/app/scripts:ro
       - ./tests:/app/tests:ro
     command: ["python", "-m", "app.main"]
 
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    ports:
+      - "${PROMETHEUS_HOST_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      app:
+        condition: service_started
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+
 volumes:
   postgres_data:
   kafka_data:
+  prometheus_data:
