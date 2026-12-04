@@ -12,6 +12,14 @@ def test_two_tenant_event_streams_have_unique_correlation_ids(tmp_path):
     assert {x.tenant for x in a} == {"A"} and {x.tenant for x in b} == {"B"}
 
 
+def test_event_stream_sequences_are_monotonic_per_ordering_key():
+    rows = list(event_stream("A", 32, orders=16))
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row.order_id, []).append(row.sequence)
+    assert all(sequences == [1, 2] for sequences in grouped.values())
+
+
 def test_ledger_persists_acceptance_and_errors(tmp_path):
     async def run():
         ledger = MeasurementLedger(tmp_path / "events.jsonl")

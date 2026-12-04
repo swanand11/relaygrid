@@ -103,3 +103,7 @@ Equivalent bounded run: 1,000 Tenant A + 10 Tenant B, concurrency 32.
 The after run completed all 1,010 submissions and materially reduced tail latency. These remain API acceptance measurements, not delivery latency measurements. Pool wait histograms are now available through `/metrics`; a historical before-value was unavailable because the old implementation had no reusable pool instrumentation.
 
 The full 100,000 + 10 acceptance workload remains **NOT RUN**. The prior integration command also exposed a pre-existing fixture teardown foreign-key failure for `tenant_scheduling_state`; this was not caused by the pool change and was not altered in this remediation.
+
+## RCA: 16-key harness sequence bug
+
+The initial 16-key implementation assigned `sequence = index % orders + 1`, replaying sequence numbers for each key. The API correctly returned HTTP 409 for those duplicates; this was a harness defect, not stale PostgreSQL data or a production ordering failure. Live metrics showed 2,034 conflict responses while PostgreSQL contained only 16 persisted events. The fix assigns `sequence = index // orders + 1`, and regression coverage verifies monotonic per-key sequences. A corrected 1,010-event run accepted **1,010/1,010** events.

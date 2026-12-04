@@ -130,6 +130,10 @@ Hard termination, lease recovery, and persistence-boundary behavior remain cover
 
 The current project scope treats 10,000 + 10 as the required final workload; 25,000 and 100,000 runs are not required. Final acceptance and rolling-worker acceptance remain **NOT RUN** because the 10k workload did not finish end to end.
 
+## RCA update: stale data ruled out
+
+Inspection of the persistent volume found a 29 MB database with 5 tenants, 16 events, 1 delivery, and 16 outbox rows; stale volume data was not responsible for the failed run. The actual cause was a harness bug in 16-key sequence generation: repeated keys reused sequence numbers and produced HTTP 409 conflicts. The corrected generator now uses monotonic sequences per key. Harness tests pass (`11 passed, 1 warning`) and a corrected 1,010-event run accepted 1,010/1,010 events.
+
 ## Final corrected-harness attempt
 
 - Started with 16 ordering keys, HTTPS mock partner, API, and delivery worker enabled.

@@ -51,7 +51,10 @@ class MeasurementLedger:
 def event_stream(tenant: str, count: int, *, orders: int = 1):
     for index in range(count):
         order = f"phase4a-{tenant}-order-{index % orders}"
-        sequence = index // orders + 1 if orders == 1 else index % orders + 1
+        # Each independent ordering key has its own monotonically increasing
+        # sequence. Using index % orders here would replay 1..orders and cause
+        # legitimate concurrent submissions to be rejected as duplicates.
+        sequence = index // orders + 1
         yield EventMeasurement(
             correlation_id=f"phase4a-{tenant}-{uuid.uuid4()}", tenant=tenant,
             producer_event_id=f"phase4a-{tenant}-{uuid.uuid4()}", order_id=order,
