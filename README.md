@@ -68,3 +68,9 @@ The command prints a 256-bit API key once. Save it in a local secret store; only
 `POST /v1/events` requires `X-API-Key` and accepts a JSON object with required `event_id`, `event_type`, `order_id` (the partition key), positive 32-bit `sequence`, and object `payload`. `occurred_at` is optional and must include a timezone when supplied. Identifiers are limited to 255 characters; payload JSON is limited to 1 MiB. Producer-supplied tenant IDs and unknown fields are rejected.
 
 Events are scoped by authenticated tenant and `order_id`. Sequence gaps are accepted but the contiguous cursor stays before the gap; filling it advances across already accepted consecutive events. Replaying the same event ID with matching event data returns the original event as a duplicate (`202`, `duplicate: true`). Reusing that event ID with different data or using an occupied sequence for another event returns `409 Conflict`. Invalid request data returns `422`; missing/invalid credentials return `401`.
+
+### Transactional outbox publisher
+
+Ingestion inserts an unpublished outbox row with the event and deliveries. The background publisher claims bounded batches using PostgreSQL row locks and expiring claim leases, then publishes outside the claim transaction to `KAFKA_OUTBOX_TOPIC` (default `relaygrid.events`). Messages are compact JSON containing stable `outbox_id`, `event_id`, `tenant_id`, and `message_type`, keyed by `event_id`; they are wake-up notifications and consumers retrieve durable work from PostgreSQL. Kafka acknowledgement precedes marking the outbox row published. If Kafka accepts a message and the database update fails, retry may publish the same stable identifiers again; publishing is at least once, not exactly once.
+
+The foundation SQL migration remains the baseline. Apply the additive lease migration with `alembic upgrade head` after `001_shared_foundation.sql` to add `claim_token`, `claim_expires_at`, and the unpublished-claim index.

@@ -7,14 +7,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.schemas import TenantContext
-from app.models.shared import Event, EventStream
+from app.models.shared import Delivery, DeliveryStatus, Event, EventStream, Outbox
 from app.schemas.shared import ProducerEventRequest
+from app.services.subscription_resolution import resolve_subscribed_endpoints
 
 
 @dataclass(frozen=True)
 class IngestResult:
     event: Event
     duplicate: bool
+    deliveries: tuple[Delivery, ...] = ()
 
 
 class EventConflict(Exception):
@@ -61,6 +63,18 @@ def ingest_event(db: Session, tenant: TenantContext, request: ProducerEventReque
                 SET contiguous_sequence = (SELECT MAX(n) FROM contiguous)
                 WHERE tenant_id = :tenant_id AND partition_key = :partition_key
             """), {"tenant_id": tenant.tenant_id, "partition_key": request.order_id})
+            endpoints = resolve_subscribed_endpoints(db, tenant, request.event_type)
+            deliveries = [Delivery(
+                id=uuid.uuid4(), tenant_id=tenant.tenant_id, event_id=event.id,
+                endpoint_id=endpoint.id, partition_key=request.order_id,
+                sequence_no=request.sequence, status=DeliveryStatus.PENDING,
+                attempt_count=0, next_attempt_at=None,
+            ) for endpoint in endpoints]
+            db.add_all(deliveries)
+            db.add(Outbox(
+                id=uuid.uuid4(), tenant_id=tenant.tenant_id,
+                event_id=event.id, message_type="EVENT_ACCEPTED",
+            ))
         return IngestResult(event=event, duplicate=False)
     except IntegrityError as exc:
         db.rollback()

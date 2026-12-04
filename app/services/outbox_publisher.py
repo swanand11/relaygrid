@@ -1,0 +1,153 @@
+"""Leased PostgreSQL outbox claims and at-least-once Kafka publication."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from threading import Event
+from typing import Protocol
+
+from sqlalchemy import select, text, update, func
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.models.shared import Outbox
+
+logger = logging.getLogger(__name__)
+
+
+class Producer(Protocol):
+    def send(self, topic: str, *, key: bytes, value: bytes, timeout: float) -> object: ...
+    def close(self, timeout: float | None = None) -> None: ...
+
+
+@dataclass(frozen=True)
+class ClaimedOutbox:
+    id: uuid.UUID
+    tenant_id: uuid.UUID
+    event_id: uuid.UUID
+    message_type: str
+    token: uuid.UUID
+
+
+def claim_batch(factory: sessionmaker[Session], *, batch_size: int = 100,
+                lease_seconds: int = 60) -> list[ClaimedOutbox]:
+    if batch_size < 1 or lease_seconds < 1:
+        raise ValueError("batch_size and lease_seconds must be positive")
+    token = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    with factory() as session, session.begin():
+        rows = session.scalars(
+            select(Outbox)
+            .where(Outbox.published_at.is_(None))
+            .where((Outbox.claim_token.is_(None)) | (Outbox.claim_expires_at <= now))
+            .order_by(Outbox.created_at, Outbox.id)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for row in rows:
+            row.claim_token = token
+            row.claim_expires_at = now + timedelta(seconds=lease_seconds)
+        session.flush()
+        claims = [ClaimedOutbox(row.id, row.tenant_id, row.event_id, row.message_type, token) for row in rows]
+    return claims
+
+
+def mark_published(factory: sessionmaker[Session], claim: ClaimedOutbox) -> bool:
+    with factory() as session, session.begin():
+        result = session.execute(
+            update(Outbox).where(Outbox.id == claim.id, Outbox.published_at.is_(None),
+                                 Outbox.claim_token == claim.token)
+            .values(published_at=func.now(), claim_token=None, claim_expires_at=None)
+        )
+        return result.rowcount == 1
+
+
+def release_claim(factory: sessionmaker[Session], claim: ClaimedOutbox) -> bool:
+    with factory() as session, session.begin():
+        result = session.execute(
+            update(Outbox).where(Outbox.id == claim.id, Outbox.published_at.is_(None),
+                                 Outbox.claim_token == claim.token)
+            .values(claim_token=None, claim_expires_at=None)
+        )
+        return result.rowcount == 1
+
+
+class OutboxPublisher:
+    def __init__(self, factory: sessionmaker[Session], producer: Producer, *, topic: str,
+                 batch_size: int = 100, lease_seconds: int = 60, poll_seconds: float = 1.0,
+                 send_timeout: float = 10.0):
+        self.factory = factory
+        self.producer = producer
+        self.topic = topic
+        self.batch_size = batch_size
+        self.lease_seconds = lease_seconds
+        self.poll_seconds = poll_seconds
+        self.send_timeout = send_timeout
+        self.stop_event = Event()
+
+    @staticmethod
+    def message(claim: ClaimedOutbox) -> tuple[bytes, bytes]:
+        value = json.dumps({"outbox_id": str(claim.id), "event_id": str(claim.event_id),
+                            "tenant_id": str(claim.tenant_id), "message_type": claim.message_type},
+                           separators=(",", ":")).encode()
+        return str(claim.event_id).encode(), value
+
+    def publish_claim(self, claim: ClaimedOutbox) -> bool:
+        key, value = self.message(claim)
+        try:
+            # Producer.send must return only after broker acknowledgement.
+            self.producer.send(self.topic, key=key, value=value, timeout=self.send_timeout)
+        except Exception:
+            logger.warning("Outbox Kafka publication failed", extra={"outbox_id": str(claim.id)})
+            try:
+                release_claim(self.factory, claim)
+            except Exception:
+                logger.warning("Outbox claim release failed", extra={"outbox_id": str(claim.id)})
+            return False
+        try:
+            return mark_published(self.factory, claim)
+        except Exception:
+            # Leave claim for expiry. Kafka may have accepted it; retry retains IDs.
+            logger.warning("Outbox publish acknowledgement could not be recorded", extra={"outbox_id": str(claim.id)})
+            return False
+
+    def run_once(self) -> int:
+        claims = claim_batch(self.factory, batch_size=self.batch_size, lease_seconds=self.lease_seconds)
+        return sum(1 for claim in claims if self.publish_claim(claim))
+
+    def run(self) -> None:
+        backoff = self.poll_seconds
+        while not self.stop_event.is_set():
+            try:
+                if self.producer is None:
+                    self.producer = create_kafka_producer()
+                count = self.run_once()
+                backoff = self.poll_seconds if count else min(max(self.poll_seconds, backoff * 2), 30.0)
+            except Exception:
+                logger.warning("Outbox publisher iteration failed")
+                backoff = min(max(self.poll_seconds, backoff * 2), 30.0)
+            self.stop_event.wait(backoff)
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def close(self) -> None:
+        self.stop()
+        if self.producer is not None:
+            self.producer.close(timeout=self.send_timeout)
+
+
+def create_kafka_producer() -> Producer:
+    from kafka import KafkaProducer
+
+    return KafkaProducer(
+        bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"),
+        acks="all", retries=10, max_in_flight_requests_per_connection=1,
+        request_timeout_ms=int(float(os.getenv("KAFKA_DELIVERY_TIMEOUT", "30")) * 1000),
+        delivery_timeout_ms=int(float(os.getenv("KAFKA_DELIVERY_TIMEOUT", "30")) * 1000),
+        api_version_auto_timeout_ms=5000,
+    )

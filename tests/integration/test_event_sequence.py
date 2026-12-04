@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.auth.schemas import TenantContext
-from app.models.shared import Event, EventStream, Tenant
+from app.models.shared import Delivery, Event, EventStream, Outbox, Tenant
 from app.schemas.shared import ProducerEventRequest
 from app.services.event_ingestion import EventConflict, ingest_event
 
@@ -31,6 +31,8 @@ def identity(pg_session_factory):
     yield TenantContext(tenant_id=tenant_id, tenant_name="sequence-test", base_weight=1)
     with pg_session_factory() as db:
         db.query(Event).filter(Event.tenant_id == tenant_id).delete()
+        db.query(Outbox).filter(Outbox.tenant_id == tenant_id).delete()
+        db.query(Delivery).filter(Delivery.tenant_id == tenant_id).delete()
         db.query(EventStream).filter(EventStream.tenant_id == tenant_id).delete()
         db.query(Tenant).filter(Tenant.id == tenant_id).delete()
         db.commit()

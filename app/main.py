@@ -1,18 +1,39 @@
 """Relaygrid API application."""
 
 from typing import Annotated
+from contextlib import asynccontextmanager
+from threading import Thread
+import os
 
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_tenant
 from app.auth.schemas import TenantContext
-from app.core.database import get_db
+from app.core.database import get_db, get_session_factory
 from app.schemas.shared import ProducerEventRequest
 from app.services.event_ingestion import EventConflict, ingest_event
-from app.services.subscription_resolution import resolve_subscribed_endpoints
+from app.services.outbox_publisher import OutboxPublisher, create_kafka_producer
 
-app = FastAPI(title="Relaygrid")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    publisher = OutboxPublisher(
+        get_session_factory(), None,
+        topic=os.environ.get("KAFKA_OUTBOX_TOPIC", "relaygrid.events"),
+    )
+    worker = Thread(target=publisher.run, name="outbox-publisher", daemon=True)
+    app.state.outbox_publisher = publisher
+    worker.start()
+    try:
+        yield
+    finally:
+        publisher.stop()
+        worker.join(timeout=publisher.send_timeout + 2)
+        publisher.close()
+
+
+app = FastAPI(title="Relaygrid", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -36,11 +57,10 @@ def accept_event(
         result = ingest_event(db, tenant, event)
     except EventConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    endpoints = resolve_subscribed_endpoints(db, tenant, event.event_type)
     return {
         "event_id": str(result.event.id),
         "duplicate": result.duplicate,
-        "matching_endpoint_ids": [str(endpoint.id) for endpoint in endpoints],
+        "delivery_ids": [str(delivery.id) for delivery in result.deliveries],
     }
 
 if __name__ == "__main__":
