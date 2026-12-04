@@ -62,3 +62,32 @@ Relevant indexes inspected include `tenants_api_key_hash_key`, `uq_events_tenant
 Risks: changing engine lifetime or pool sizing can expose leaked sessions or increase database connection pressure; stage instrumentation must avoid logging credentials or payloads. Regression tests should cover transaction rollback, duplicate producer IDs, ordering serialization, and outbox at-least-once publication.
 
 The full acceptance workload must remain **NOT RUN** until this remediation and measurement plan is reviewed and implemented.
+
+## Pool-reuse remediation comparison (2026-12-05)
+
+Implemented in commit `TBD` (process-scoped engine/session factory):
+
+- API and worker each create one engine per process.
+- Pool defaults are bounded and configurable: `DB_POOL_SIZE=8`, `DB_MAX_OVERFLOW=4`, `DB_POOL_TIMEOUT_SECONDS=10`, `DB_POOL_RECYCLE_SECONDS=1800`, `DB_POOL_PRE_PING=true`.
+- API lifespan disposes its engine; worker lifespan already disposes its own engine.
+- Prometheus metrics include pool checkouts/check-ins, in-use connections, acquisition failures, checkout timing, and transaction duration. API metrics are exposed at `/metrics`; worker metrics remain at its existing endpoint.
+- Sessions remain request/unit-of-work scoped.
+
+Equivalent bounded run: 1,000 Tenant A + 10 Tenant B, concurrency 32.
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Attempts/sec | 23.6 | 66.2 |
+| Accepted events | 942/1,010 | 1,010/1,010 |
+| Tenant A API p50 | 1.054 s | 0.419 s |
+| Tenant A API p95 | 3.666 s | 0.853 s |
+| Tenant A API p99 | 4.939 s | 1.018 s |
+| Tenant A max | 8.898 s | 2.135 s |
+| Tenant B API p50 | 0.176 s | 0.405 s |
+| Tenant B API p95 | 0.324 s | 0.510 s |
+| Post-run app CPU | 0.13% | 38.45% |
+| Post-run PostgreSQL CPU | 1.14% | 37.49% |
+
+The after run completed all 1,010 submissions and materially reduced tail latency. These remain API acceptance measurements, not delivery latency measurements. Pool wait histograms are now available through `/metrics`; a historical before-value was unavailable because the old implementation had no reusable pool instrumentation.
+
+The full 100,000 + 10 acceptance workload remains **NOT RUN**. The prior integration command also exposed a pre-existing fixture teardown foreign-key failure for `tenant_scheduling_state`; this was not caused by the pool change and was not altered in this remediation.

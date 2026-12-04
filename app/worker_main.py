@@ -30,6 +30,7 @@ from app.delivery.worker.config import WorkerConfig
 from app.delivery.worker.kafka_handoff import KafkaDeliveryHandoff
 from app.delivery.worker.metrics import WorkerPrometheusMetrics
 from app.delivery.worker.runtime import WorkerRuntime
+from app.core.database import _pool_settings
 
 
 class _JsonLogFormatter(logging.Formatter):
@@ -69,11 +70,7 @@ def create_runtime(
 ) -> tuple[WorkerRuntime, Engine]:
     config = config or WorkerConfig.from_environment()
     config.validate()
-    engine = create_engine(
-        config.database_url,
-        pool_pre_ping=True,
-        pool_size=config.max_in_flight + 4,
-    )
+    engine = create_engine(config.database_url, **_pool_settings())
     session_factory = sessionmaker(engine, expire_on_commit=False)
     metrics = WorkerPrometheusMetrics()
     leases = LeaseManager(

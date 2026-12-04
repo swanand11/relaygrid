@@ -88,6 +88,12 @@ The 100,000-event acceptance workload has not been run, and no reduced workload 
 
 The 100,000 + 10 acceptance workload, percentile measurements, rolling replacement under sustained traffic, crash-boundary scenarios, and full reconciliation remain **NOT RUN**. The current rolling controller supports graceful Compose stop/start only; hard termination and persistence-boundary injection still require implementation before those criteria can be evaluated.
 
+## Pool-reuse remediation comparison
+
+The API and worker now use process-scoped SQLAlchemy engines with bounded configurable pools (`DB_POOL_SIZE=8`, `DB_MAX_OVERFLOW=4`, 10-second checkout timeout, 30-minute recycle, pre-ping enabled). API `/metrics` exposes pool and transaction metrics; worker metrics remain on port 8001. An equivalent 1,010-event comparison improved acceptance throughput from 23.6 to 66.2 attempts/sec and Tenant A p95 API latency from 3.666s to 0.853s. All 1,010 events were accepted after remediation. These are API acceptance measurements, not full Phase 4 delivery measurements.
+
+The 100,000 + 10 workload and rolling deployment acceptance remain **NOT RUN**.
+
 ## Final-gap verification (2026-12-05)
 
 - Added `hard_terminate_worker`, which invokes Docker Compose `kill -s SIGKILL delivery-worker` and starts a replacement. This is distinct from graceful shutdown.
