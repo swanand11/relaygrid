@@ -130,6 +130,14 @@ Hard termination, lease recovery, and persistence-boundary behavior remain cover
 
 The current project scope treats 10,000 + 10 as the required final workload; 25,000 and 100,000 runs are not required. Final acceptance and rolling-worker acceptance remain **NOT RUN** because the 10k workload did not finish end to end.
 
+## Final corrected-harness attempt
+
+- Started with 16 ordering keys, HTTPS mock partner, API, and delivery worker enabled.
+- Kafka was initially unhealthy; it was restarted without touching its volume, then API/worker were started with `--no-deps` once PostgreSQL and the broker process were available.
+- The required 10,000 + 10 workload was started at concurrency 32 and stopped after 1,968 ledger measurements because throughput again remained near 1,000 requests/minute. The run is incomplete.
+- No delivery percentile, receipt reconciliation, ordering, or zero-loss claim is made. Rolling-worker acceptance was not started.
+- Isolated tenants were removed after stopping the worker. Phase 4 remains **NOT RUN / FAIL (blocked by incomplete acceptance execution)**.
+
 ## Required remediation before execution
 
 Run the exact 100,000 + 10 workload on the existing volume, export receipts, reconcile against PostgreSQL, and execute rolling worker replacement during traffic. Add crash-boundary injection before claiming the full rolling acceptance criteria. Until those measurements exist, Phase 4 remains NOT RUN.
