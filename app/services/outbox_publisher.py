@@ -116,7 +116,35 @@ class OutboxPublisher:
 
     def run_once(self) -> int:
         claims = claim_batch(self.factory, batch_size=self.batch_size, lease_seconds=self.lease_seconds)
-        return sum(1 for claim in claims if self.publish_claim(claim))
+        if not claims:
+            return 0
+        # Submit the whole bounded claim batch before waiting for acknowledgements.
+        # This preserves per-row acknowledgement/marking semantics while avoiding
+        # serial broker round trips that limited publication to ~12 rows/sec.
+        if not hasattr(self.producer, "send_async"):
+            return sum(1 for claim in claims if self.publish_claim(claim))
+        pending = []
+        for claim in claims:
+            key, value = self.message(claim)
+            try:
+                pending.append((claim, self.producer.send_async(self.topic, key=key, value=value)))
+            except Exception:
+                self._release_failed_claim(claim)
+        published = 0
+        for claim, future in pending:
+            try:
+                future.get(timeout=self.send_timeout)
+                if mark_published(self.factory, claim):
+                    published += 1
+            except Exception:
+                self._release_failed_claim(claim)
+        return published
+
+    def _release_failed_claim(self, claim: ClaimedOutbox) -> None:
+        try:
+            release_claim(self.factory, claim)
+        except Exception:
+            logger.warning("Outbox claim release failed", extra={"outbox_id": str(claim.id)})
 
     def run(self) -> None:
         backoff = self.poll_seconds
@@ -163,6 +191,9 @@ class KafkaProducerAdapter:
     def send(self, topic: str, *, key: bytes, value: bytes, timeout: float) -> object:
         future = self._producer.send(topic, key=key, value=value)
         return future.get(timeout=timeout)
+
+    def send_async(self, topic: str, *, key: bytes, value: bytes) -> object:
+        return self._producer.send(topic, key=key, value=value)
 
     def close(self, timeout: float | None = None) -> None:
         self._producer.close(timeout=timeout)
