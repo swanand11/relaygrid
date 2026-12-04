@@ -87,3 +87,12 @@ remediation target. The partial ledger remains at
 
 Verdict remains **INCOMPLETE**; no delivery, ordering, reconciliation, or
 Tenant B SLO criterion is claimed.
+
+## Pool remediation status
+
+API and worker pool defaults are now `16 + 8` with a 20-second timeout. The
+combined maximum across one API and one worker is 48 connections versus
+PostgreSQL `max_connections=100`. Checkout timing now measures forced session
+connection acquisition rather than reporting synthetic zero waits. Focused
+tests pass: **78 passed, 1 warning**. Staged performance validation is still
+required before another 100K attempt.

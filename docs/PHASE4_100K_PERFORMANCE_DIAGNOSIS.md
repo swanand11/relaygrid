@@ -41,3 +41,15 @@ checkout; that metric needs correction before claiming precise wait data.
 The partial ledger is preserved at `.phase4a/final100k_fresh.jsonl`; generated
 tenants were scoped-teardown removed after stopping the worker. No acceptance,
 delivery, ordering, or zero-loss criterion is claimed.
+
+## Pool remediation (2026-12-05)
+
+The API and worker pool defaults are now 16 base connections plus 8 bounded
+overflow, with a 20-second timeout, 30-minute recycle, and pre-ping. With one
+API and one worker process, the configured maximum is 48 connections, below
+PostgreSQL `max_connections=100`, leaving headroom for administration and
+monitoring. `get_db()` now forces checkout before yielding and records the
+actual acquisition interval; failed acquisition is counted separately.
+
+Focused validation after the change: **78 passed, 1 warning**. A staged load
+comparison and fresh 100K run remain pending; no acceptance claim is made.

@@ -19,9 +19,9 @@ db_transaction_duration = Histogram("relaygrid_db_transaction_duration_seconds",
 
 def _pool_settings() -> dict[str, object]:
     return {
-        "pool_size": int(os.getenv("DB_POOL_SIZE", "8")),
-        "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "4")),
-        "pool_timeout": float(os.getenv("DB_POOL_TIMEOUT_SECONDS", "10")),
+        "pool_size": int(os.getenv("DB_POOL_SIZE", "16")),
+        "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "8")),
+        "pool_timeout": float(os.getenv("DB_POOL_TIMEOUT_SECONDS", "20")),
         "pool_recycle": int(os.getenv("DB_POOL_RECYCLE_SECONDS", "1800")),
         "pool_pre_ping": os.getenv("DB_POOL_PRE_PING", "true").lower() == "true",
     }
@@ -35,7 +35,6 @@ def get_engine():
     @event.listens_for(engine, "checkout")
     def _checkout(dbapi_connection, connection_record, connection_proxy):
         db_pool_checkouts.inc(); db_pool_in_use.inc(); connection_record.info["checkout_at"] = perf_counter()
-        db_pool_wait.observe(0)
 
     @event.listens_for(engine, "checkin")
     def _checkin(dbapi_connection, connection_record):
@@ -50,8 +49,11 @@ def get_session_factory():
 
 
 def get_db():
+    started = perf_counter()
     try:
         with get_session_factory()() as session:
+            session.connection()
+            db_pool_wait.observe(perf_counter() - started)
             yield session
     except Exception:
         db_pool_failures.inc()
