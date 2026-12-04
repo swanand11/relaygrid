@@ -101,7 +101,24 @@ class KafkaDeliveryHandoff:
                     records = consumer.poll(timeout_ms=1000, max_records=1)
                     for partition, messages in records.items():
                         for message in messages:
-                            event_id = UUID(json.loads(message.value)["event_id"])
+                            offsets = {TopicPartition(partition.topic, partition.partition):
+                                       OffsetAndMetadata(message.offset + 1, None, -1)}
+                            try:
+                                event_id = UUID(json.loads(message.value)["event_id"])
+                            except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+                                # A malformed/stale notification must not pin a
+                                # partition forever. Kafka is only a wake-up
+                                # signal; the durable PostgreSQL rows remain
+                                # authoritative, so acknowledge this envelope
+                                # and continue with later offsets.
+                                consumer.commit(offsets=offsets)
+                                KAFKA_NOTIFICATIONS.labels("malformed").inc()
+                                logger.warning(
+                                    "Malformed Kafka notification acknowledged",
+                                    extra={"topic": partition.topic, "partition": partition.partition,
+                                           "offset": message.offset},
+                                )
+                                continue
                             try:
                                 delivery_ids = locate_durable_deliveries(self.factory, message.value)
                                 result = "resolved"
@@ -115,8 +132,6 @@ class KafkaDeliveryHandoff:
                                     "Kafka notification has no durable event; acknowledging orphan",
                                     extra={"event_id": str(event_id), "offset": message.offset},
                                 )
-                            offsets = {TopicPartition(partition.topic, partition.partition):
-                                       OffsetAndMetadata(message.offset + 1, None, -1)}
                             consumer.commit(offsets=offsets)
                             KAFKA_NOTIFICATIONS.labels(result).inc()
                             if self.on_processed is not None:
