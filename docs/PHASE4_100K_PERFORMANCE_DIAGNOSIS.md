@@ -24,3 +24,20 @@ floor is the safety stop condition.
 No production ordering, retry, lease, fairness, or HTTPS behavior was changed
 for this cleanup. Full acceptance remains unverified until a fresh run completes
 and reconciles every accepted event.
+
+## Fresh rerun evidence (2026-12-05)
+
+The fresh 100K attempt was stopped at 5,700 ledger rows (5,660 accepted,
+40 HTTP 503). The API reported 80 pool acquisition failures. PostgreSQL had no
+lock wait storm or high active-query count at capture time (one active query;
+background writer/checkpointer activity otherwise). This identifies API pool
+saturation—not stale PostgreSQL rows or Kafka volume contents—as the immediate
+runtime blocker at concurrency 64. The configured API pool is bounded at 8 plus
+4 overflow, while 64 synchronous requests compete for connections and the
+worker has its own pool. The pool-wait histogram currently records zero because
+the instrumentation observes after checkout rather than measuring time before
+checkout; that metric needs correction before claiming precise wait data.
+
+The partial ledger is preserved at `.phase4a/final100k_fresh.jsonl`; generated
+tenants were scoped-teardown removed after stopping the worker. No acceptance,
+delivery, ordering, or zero-loss criterion is claimed.

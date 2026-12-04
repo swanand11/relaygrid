@@ -74,3 +74,16 @@ rolling-worker acceptance remain unverified.
 - Recommended safety threshold for a future run: 15 GB free space.
 
 The fresh 100K execution has not yet been launched after cleanup.
+
+## Fresh execution attempt after cleanup
+
+The workload was launched with the cleaned Docker environment, 16 ordering
+keys, concurrency 64, and a separate ledger. It was stopped at 5,700 rows:
+5,660 accepted and 40 HTTP 503 responses. API metrics reported 80 database pool
+acquisition failures. PostgreSQL showed no lock storm at capture time. This is
+an incomplete run and confirms bounded API pool saturation as the next
+remediation target. The partial ledger remains at
+`.phase4a/final100k_fresh.jsonl`.
+
+Verdict remains **INCOMPLETE**; no delivery, ordering, reconciliation, or
+Tenant B SLO criterion is claimed.
