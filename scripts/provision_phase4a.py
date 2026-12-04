@@ -1,7 +1,7 @@
 """Provision isolated Phase 4A tenants/endpoints; teardown removes only generated IDs."""
 from __future__ import annotations
 
-import argparse, base64, json, os, secrets, uuid
+import argparse, base64, binascii, json, os, secrets, uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -18,7 +18,18 @@ def encrypt(key: bytes, endpoint_id: uuid.UUID, key_id: str, secret: bytes) -> b
 
 
 def provision(url: str, output: str, partner_base: str = "http://mock-partner:9000"):
-    encryption = base64.b64decode(os.environ["ENDPOINT_SIGNING_ENCRYPTION_KEY_B64"], validate=True)
+    encoded_key = os.getenv("ENDPOINT_SIGNING_ENCRYPTION_KEY_B64")
+    if not encoded_key:
+        raise SystemExit(
+            "ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 is required; set it in .env "
+            "before running the Compose provisioning command"
+        )
+    try:
+        encryption = base64.b64decode(encoded_key, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise SystemExit("ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 must be valid base64") from exc
+    if len(encryption) != 32:
+        raise SystemExit("ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 must decode to 32 bytes")
     engine = create_engine(url, pool_pre_ping=True); data = {"created_at": datetime.now(UTC).isoformat(), "tenants": {}}
     with Session(engine) as session:
         for label, weight in (("A", 1), ("B", 1)):

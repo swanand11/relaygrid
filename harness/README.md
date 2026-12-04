@@ -17,6 +17,10 @@ Generate real API traffic with `python -m harness.load_test --url http://localho
 
 Provision isolated tenants/endpoints without resetting the database volume:
 
+Ensure `.env` contains the same 32-byte base64 `ENDPOINT_SIGNING_ENCRYPTION_KEY_B64`
+used by `delivery-worker`; Compose passes this existing variable to the
+provisioning container so endpoint secrets can be encrypted consistently.
+
 ```sh
 mkdir -p .phase4a
 docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app python scripts/provision_phase4a.py provision --output /run/phase4a/tenants.json
