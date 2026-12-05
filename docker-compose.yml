@@ -60,8 +60,8 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
-    command: ["--bootstrap-server", "kafka:9092", "--create", "--if-not-exists", "--topic", "relaygrid.events", "--partitions", "3", "--replication-factor", "1"]
+    entrypoint: ["/bin/bash", "-ec"]
+    command: ["/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic relaygrid.events --partitions 3 --replication-factor 1; /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic relaygrid.delivery-intents --partitions 16 --replication-factor 1"]
     restart: "no"
 
   app:
@@ -73,7 +73,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       ENDPOINT_SIGNING_ENCRYPTION_KEY_B64: ${ENDPOINT_SIGNING_ENCRYPTION_KEY_B64:-}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_OUTBOX_TOPIC: relaygrid.events
+      KAFKA_OUTBOX_TOPIC: ${KAFKA_DELIVERY_INTENT_TOPIC:-relaygrid.delivery-intents}
       APP_PORT: 8000
       DB_POOL_SIZE: ${DB_POOL_SIZE:-24}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-8}
@@ -109,7 +109,7 @@ services:
       DATABASE_URL: postgresql+psycopg://relaygrid:${POSTGRES_PASSWORD:-relaygrid-local}@postgres:5432/relaygrid
       REDIS_URL: redis://redis:6379/0
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_OUTBOX_TOPIC: relaygrid.events
+      KAFKA_OUTBOX_TOPIC: ${KAFKA_DELIVERY_INTENT_TOPIC:-relaygrid.delivery-intents}
       KAFKA_CONSUMER_GROUP_ID: relaygrid-delivery-workers
       WORKER_PARTNER_CA_FILE: ${WORKER_PARTNER_CA_FILE:-/run/certs/ca.pem}
       # The local HTTPS mock uses a private Docker-network address. Keep this
