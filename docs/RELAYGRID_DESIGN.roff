@@ -1,0 +1,81 @@
+.TL
+RelayGrid Kafka-Native Delivery Design
+.AU
+Design document - 05 December 2026
+.NH 1
+Assumptions
+.PP
+RelayGrid accepts tenant events and delivers them to every active subscribed HTTPS endpoint. Kafka is authoritative for accepted event flow, delivery intents, worker coordination, retries, completion, and DLQ transitions. PostgreSQL is a compatibility projection and administrative configuration source, not the delivery hot path.
+.PP
+Delivery is at-least-once. Exactly-once remote effects cannot be guaranteed across a crash after an HTTP response; receivers deduplicate by stable delivery_id. Sequence numbers begin at 1 for each tenant/order stream.
+.NH 1
+Component diagram
+.PP
+.ce
+Producer -> API/Auth -> events.v2 -> Fan-out + Config Cache
+.ce
+                         |                 |
+.ce
+                         +-> PostgreSQL    +-> delivery-intents.v2
+.ce
+                                             |
+.ce
+                              Kafka Worker Group
+.ce
+                                             |
+.ce
+                         Weighted Deficit + Ordering Gate
+.ce
+                              /       |       \\
+.ce
+                          HTTPS A  HTTPS B  HTTPS ...
+.ce
+                              \       |       /
+.ce
+                         Results / Retries / DLQ
+.PP
+Multiple workers share a Kafka consumer group; partitions provide ownership and rebalancing. Fairness applies over ready work, while ordering blocks only one tenant/order/endpoint stream.
+.NH 1
+Data model and identity
+.IP \(bu 2
+EventEnvelope: event ID, producer ID, tenant, partition key, sequence, event type, payload, timestamps, and correlation ID.
+.IP \(bu 2
+DeliveryIntent: one per event/endpoint, deterministic delivery ID, ordering key, attempt, configuration version, and payload.
+.IP \(bu 2
+DeliveryState: immutable PROCESSING, RETRY_WAIT, DELIVERED, and DLQ transitions.
+.IP \(bu 2
+DeliveryResult: HTTP status, duration, attempt, outcome, and retry timing.
+.IP \(bu 2
+EndpointConfig: tenant mapping, URL, subscriptions, limits, circuit policy, retry policy, and signing references.
+.PP
+delivery_id = UUIDv5(event_id, endpoint_id). API acknowledgements, Kafka intents, PostgreSQL projections, retries, and receipts use the same ID.
+.NH 1
+Consistency and ordering
+.PP
+The API publishes the canonical event to Kafka with broker acknowledgement and idempotent producer settings before returning acceptance. Fan-out commits its source offset only after every endpoint intent is acknowledged. A worker commits a delivery offset only after HTTP success, durable retry publication, or durable DLQ publication.
+.PP
+The gate requires the exact next sequence for each (tenant, order_id, endpoint). A retry keeps its place at the head until terminal. Delivered or DLQ advances the stream; other streams remain eligible for weighted deficit scheduling.
+.NH 1
+Failure handling
+.IP \(bu 2
+Kafka unavailable: the API returns temporary unavailability; uncommitted offsets retry.
+.IP \(bu 2
+Cold or stale configuration: fan-out waits for bootstrap and rejects stale versions.
+.IP \(bu 2
+Worker crash or rebalance: offsets remain uncommitted until durable outcome publication; the next member reprocesses the stable intent.
+.IP \(bu 2
+Timeout or network error: exponential backoff with jitter creates a durable retry.
+.IP \(bu 2
+HTTP 429: Retry-After is parsed and dispatch waits until due.
+.IP \(bu 2
+Rate limit or circuit open: work defers without starving unrelated streams.
+.IP \(bu 2
+Repeated failure: one initial attempt plus four retries, then stable-ID DLQ.
+.IP \(bu 2
+Ambiguous completion: a retry may repeat the same delivery ID; receiver deduplication is required.
+.NH 1
+Intentionally left out
+.PP
+RelayGrid does not claim exactly-once HTTP effects, distributed transactions across Kafka/PostgreSQL/HTTP, or remote rollback. Historical legacy rows are not rewritten automatically. The dashboard is operational telemetry, not the audit ledger; Kafka and reconciliation tooling are authoritative.
+.PP
+Automated control-plane publication, full rolling-restart certification, and a fully materialized per-order browser audit timeline remain production-hardening work. Level 1 and Level 2 smoke evidence is present; rolling worker restart/rebalance proof is the remaining certification gate.

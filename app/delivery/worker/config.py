@@ -21,7 +21,7 @@ class WorkerConfig:
     poll_min_seconds: float = 0.05
     poll_max_seconds: float = 0.5
     kafka_bootstrap_servers: str = "localhost:29092"
-    kafka_topic: str = "relaygrid.events"
+    kafka_topic: str = "relaygrid.delivery-intents.v2"
     kafka_group_id: str = "relaygrid-delivery-workers"
     host: str = "0.0.0.0"
     port: int = 8000
@@ -41,7 +41,7 @@ class WorkerConfig:
             poll_min_seconds=_float("WORKER_POLL_MIN_SECONDS", 0.05),
             poll_max_seconds=_float("WORKER_POLL_MAX_SECONDS", 0.5),
             kafka_bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"),
-            kafka_topic=os.getenv("KAFKA_OUTBOX_TOPIC", "relaygrid.events"),
+            kafka_topic=os.getenv("KAFKA_DELIVERY_INTENT_TOPIC", "relaygrid.delivery-intents.v2"),
             kafka_group_id=os.getenv("KAFKA_CONSUMER_GROUP_ID", "relaygrid-delivery-workers"),
             host=os.getenv("WORKER_HOST", "0.0.0.0"),
             port=_int("WORKER_PORT", 8000),

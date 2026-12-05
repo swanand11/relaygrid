@@ -11,14 +11,17 @@ export APP_HOST_PORT="${APP_HOST_PORT:-18000}"
 export WORKER_HOST_PORT="${WORKER_HOST_PORT:-18001}"
 export PROMETHEUS_HOST_PORT="${PROMETHEUS_HOST_PORT:-19090}"
 
-# Start the shared infrastructure. The pytest case starts the actual API
-# lifespan and delivery runtime so the outbox, broker, and consumer are exercised.
-docker compose up -d --build postgres redis kafka kafka-init
-docker compose build app delivery-worker
-./scripts/migrate.sh
-docker compose run --rm app alembic upgrade head
+# Start the two-plane stack. This script must never exercise the retired SQL
+# scheduler as an acceptance test.
+export WORKER_EXECUTION_MODE=kafka
+export KAFKA_EVENTS_TOPIC=relaygrid.events.v2
+export KAFKA_DELIVERY_INTENT_TOPIC=relaygrid.delivery-intents.v2
+docker compose up -d --build postgres redis kafka kafka-init mock-partner app delivery-worker
 docker compose run --rm \
   -e RELAYGRID_E2E=1 \
   -e KAFKA_BOOTSTRAP_SERVERS=kafka:9092 \
-  -e KAFKA_OUTBOX_TOPIC=relaygrid.events \
-  app python -m pytest -q tests/integration/test_planes_e2e.py
+  -e KAFKA_EVENTS_TOPIC=relaygrid.events.v2 \
+  -e KAFKA_DELIVERY_INTENT_TOPIC=relaygrid.delivery-intents.v2 \
+  -e WORKER_EXECUTION_MODE=kafka \
+  -e RELAYGRID_TEST_API_KEY="${RELAYGRID_TEST_API_KEY:?set the protected test tenant API key}" \
+  app python -m pytest -q tests/integration/test_kafka_native_smoke.py

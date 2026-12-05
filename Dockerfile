@@ -9,4 +9,5 @@ COPY alembic.ini ./alembic.ini
 COPY migrations ./migrations
 COPY scripts ./scripts
 COPY tests ./tests
+COPY dashboard ./dashboard
 CMD ["python", "-m", "app.main"]

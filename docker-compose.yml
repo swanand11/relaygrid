@@ -42,6 +42,8 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_DEFAULT_REPLICATION_FACTOR: ${KAFKA_DEFAULT_REPLICATION_FACTOR:-1}
+      KAFKA_MIN_INSYNC_REPLICAS: ${KAFKA_MIN_INSYNC_REPLICAS:-1}
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       CLUSTER_ID: ${KAFKA_CLUSTER_ID:-MkU3OEVBNTcwNTJENDM2Qk}
     ports:
@@ -61,7 +63,7 @@ services:
       kafka:
         condition: service_healthy
     entrypoint: ["/bin/bash", "-ec"]
-    command: ["/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic relaygrid.events --partitions 3 --replication-factor 1; /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic relaygrid.delivery-intents --partitions 16 --replication-factor 1"]
+    command: ["for spec in 'relaygrid.events.v2 12' 'relaygrid.config.v2 12' 'relaygrid.delivery-intents.v2 48' 'relaygrid.delivery-results.v2 48' 'relaygrid.delivery-state.v2 48' 'relaygrid.delivery-retries.v2 48' 'relaygrid.delivery-dlq.v2 48' 'relaygrid.invalid.v2 12' 'relaygrid.checkpoints.v2 12'; do set -- $$spec; /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$1 --partitions $$2 --replication-factor $${KAFKA_REPLICATION_FACTOR:-1} --config min.insync.replicas=$${KAFKA_MIN_INSYNC_REPLICAS:-1}; done"]
     restart: "no"
 
   app:
@@ -74,6 +76,7 @@ services:
       ENDPOINT_SIGNING_ENCRYPTION_KEY_B64: ${ENDPOINT_SIGNING_ENCRYPTION_KEY_B64:-}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_OUTBOX_TOPIC: ${KAFKA_DELIVERY_INTENT_TOPIC:-relaygrid.delivery-intents}
+      KAFKA_EVENTS_TOPIC: ${KAFKA_EVENTS_TOPIC:-relaygrid.events.v2}
       APP_PORT: 8000
       DB_POOL_SIZE: ${DB_POOL_SIZE:-24}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-8}
@@ -109,12 +112,15 @@ services:
       DATABASE_URL: postgresql+psycopg://relaygrid:${POSTGRES_PASSWORD:-relaygrid-local}@postgres:5432/relaygrid
       REDIS_URL: redis://redis:6379/0
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_OUTBOX_TOPIC: ${KAFKA_DELIVERY_INTENT_TOPIC:-relaygrid.delivery-intents}
+      KAFKA_DELIVERY_INTENT_TOPIC: ${KAFKA_DELIVERY_INTENT_TOPIC:-relaygrid.delivery-intents.v2}
+      KAFKA_EVENTS_TOPIC: ${KAFKA_EVENTS_TOPIC:-relaygrid.events.v2}
       KAFKA_CONSUMER_GROUP_ID: relaygrid-delivery-workers
       WORKER_PARTNER_CA_FILE: ${WORKER_PARTNER_CA_FILE:-/run/certs/ca.pem}
       # The local HTTPS mock uses a private Docker-network address. Keep this
       # explicit and override it to false for public/non-test deployments.
       WORKER_ALLOW_PRIVATE_ENDPOINTS: ${WORKER_ALLOW_PRIVATE_ENDPOINTS:-true}
+      WORKER_EXECUTION_MODE: ${WORKER_EXECUTION_MODE:-kafka}
+      RELAYGRID_SIGNING_SECRETS_FILE: ${RELAYGRID_SIGNING_SECRETS_FILE:-/run/phase4a/live-tenants.json}
       ENDPOINT_SIGNING_ENCRYPTION_KEY_B64: ${ENDPOINT_SIGNING_ENCRYPTION_KEY_B64:-}
       WORKER_MAX_IN_FLIGHT: ${WORKER_MAX_IN_FLIGHT:-16}
       WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-30}
@@ -144,6 +150,7 @@ services:
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-35s}
     volumes:
       - ./.phase4a/certs:/run/certs:ro
+      - ./.phase4a:/run/phase4a:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=2)"]
       interval: 5s

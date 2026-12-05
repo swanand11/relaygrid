@@ -23,6 +23,26 @@ RECOVERY_SECONDS = Histogram("relaygrid_worker_recovery_seconds", "Expired lease
 DB_ERRORS = Counter("relaygrid_worker_database_errors_total", "Worker database operation failures", ("operation",))
 STARTUP_SECONDS = Histogram("relaygrid_worker_startup_seconds", "Worker dependency initialization duration")
 SHUTDOWN_SECONDS = Histogram("relaygrid_worker_shutdown_seconds", "Worker graceful shutdown duration")
+TENANT_SELECTED = Counter(
+    "relaygrid_worker_tenant_selected_total",
+    "Delivery intents selected by the weighted-fair scheduler",
+    ("tenant",),
+)
+TENANT_DELIVERIES = Counter(
+    "relaygrid_worker_tenant_deliveries_total",
+    "Delivery outcomes by tenant",
+    ("tenant", "outcome"),
+)
+TENANT_DELIVERY_SECONDS = Histogram(
+    "relaygrid_worker_tenant_delivery_seconds",
+    "HTTP delivery latency by tenant", ("tenant",),
+    buckets=(.01, .05, .1, .25, .5, 1, 2, 5, 10, 20, 60),
+)
+TENANT_ENDPOINT_DELIVERIES = Counter(
+    "relaygrid_worker_tenant_endpoint_deliveries_total",
+    "Delivery outcomes by tenant and endpoint",
+    ("tenant", "endpoint", "outcome"),
+)
 
 
 class WorkerPrometheusMetrics:

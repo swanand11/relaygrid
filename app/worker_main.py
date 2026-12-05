@@ -5,6 +5,8 @@ import base64
 import json
 import logging
 import os
+import threading
+import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -31,6 +33,11 @@ from app.delivery.worker.kafka_handoff import KafkaDeliveryHandoff
 from app.delivery.worker.metrics import WorkerPrometheusMetrics
 from app.delivery.worker.runtime import WorkerRuntime
 from app.core.database import _pool_settings
+from app.delivery.kafka_authority.config_cache import ConfigurationCache
+from app.delivery.kafka_authority.config_consumer import ConfigConsumer
+from app.delivery.kafka_authority.fanout_consumer import FanoutConsumer
+from app.delivery.kafka_authority.native_worker import KafkaNativeWorker
+from app.delivery.kafka_authority.retry_consumer import RetryConsumer
 
 
 class _JsonLogFormatter(logging.Formatter):
@@ -68,6 +75,8 @@ def create_runtime(
     client: httpx.AsyncClient | None = None,
     handoff_callback: Callable[[UUID, tuple[UUID, ...]], None] | None = None,
 ) -> tuple[WorkerRuntime, Engine]:
+    if os.getenv("WORKER_EXECUTION_MODE", "kafka") == "kafka":
+        raise RuntimeError("PostgreSQL delivery runtime is disabled in Kafka execution mode")
     config = config or WorkerConfig.from_environment()
     config.validate()
     engine = create_engine(config.database_url, **_pool_settings())
@@ -131,13 +140,48 @@ def create_runtime(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config = WorkerConfig.from_environment()
+    if os.getenv("WORKER_EXECUTION_MODE", "kafka") == "kafka":
+        cache = ConfigurationCache(max_entries=int(os.getenv("KAFKA_CONFIG_CACHE_MAX_ENTRIES", "10000")))
+        stop_kafka = threading.Event()
+        # Configuration is a local materialized cache. Each worker must replay
+        # the retained config stream on restart; sharing a committed group here
+        # would leave a restarted cache empty at the end offset.
+        config_consumer = ConfigConsumer(cache, config.kafka_bootstrap_servers,
+                                         group_id=f"relaygrid-config-cache-{uuid.uuid4().hex}")
+        fanout_consumer = FanoutConsumer(cache, bootstrap=config.kafka_bootstrap_servers)
+        native = KafkaNativeWorker(cache, bootstrap=config.kafka_bootstrap_servers, group_id=config.kafka_group_id, max_in_flight=config.max_in_flight)
+        retry_consumer = RetryConsumer(config.kafka_bootstrap_servers)
+        threads = [threading.Thread(target=config_consumer.run, args=(stop_kafka,), name="kafka-config-cache", daemon=True),
+                   threading.Thread(target=fanout_consumer.run, args=(stop_kafka,), name="kafka-fanout", daemon=True),
+                   threading.Thread(target=retry_consumer.run, args=(stop_kafka,), name="kafka-retry-scheduler", daemon=True)]
+        app.state.native_worker = native; app.state.kafka_config_cache = cache; app.state.kafka_threads = threads
+        try:
+            for thread in threads: thread.start()
+            native.start()
+            yield
+        finally:
+            native.stop(); stop_kafka.set()
+            for thread in threads: thread.join(timeout=5)
+        return
     runtime, engine = create_runtime(config)
+    cache = ConfigurationCache(max_entries=int(os.getenv("KAFKA_CONFIG_CACHE_MAX_ENTRIES", "10000")))
+    stop_kafka = threading.Event()
+    config_consumer = ConfigConsumer(cache, config.kafka_bootstrap_servers)
+    fanout_consumer = FanoutConsumer(cache, bootstrap=config.kafka_bootstrap_servers)
+    config_thread = threading.Thread(target=config_consumer.run, args=(stop_kafka,), name="kafka-config-cache", daemon=True)
+    fanout_thread = threading.Thread(target=fanout_consumer.run, args=(stop_kafka,), name="kafka-fanout", daemon=True)
     app.state.runtime = runtime
     app.state.engine = engine
+    app.state.kafka_config_cache = cache
     try:
+        config_thread.start()
+        fanout_thread.start()
         await runtime.start()
         yield
     finally:
+        stop_kafka.set()
+        config_thread.join(timeout=5)
+        fanout_thread.join(timeout=5)
         await runtime.stop()
         engine.dispose()
 
@@ -152,6 +196,9 @@ async def live() -> dict[str, str]:
 
 @app.get("/health/ready")
 async def ready() -> dict[str, str]:
+    native = getattr(app.state, "native_worker", None)
+    if native is not None and native.ready and not native.stop_event.is_set():
+        return {"status": "ready"}
     runtime = getattr(app.state, "runtime", None)
     if runtime is None or not runtime.ready:
         raise HTTPException(status_code=503, detail="worker is not ready")

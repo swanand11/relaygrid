@@ -1,177 +1,245 @@
-# Relaygrid
+# RelayGrid
 
-Relaygrid is a multi-tenant event delivery platform foundation. The shared v1 contract is in [docs/ARCHITECTURE_CONTRACT.md](docs/ARCHITECTURE_CONTRACT.md); it defines ownership, the durable schema, producer contract, statuses, ordering, retry, and scheduling.
+Kafka-native tenant event ingestion and signed HTTPS delivery with ordering, retries, DLQ, endpoint controls, and weighted tenant fairness.
 
-## Docker-first local development
+RelayGrid is **at-least-once**, not exactly-once HTTP delivery. A crash after a remote endpoint accepts a request can cause a repeat with the same stable `delivery_id`.
 
-All application dependencies, migrations, verification, and tests run in Docker Compose. The host needs Docker and Docker Compose.
+## Run
 
-```sh
-cp .env.example .env
-# Set ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 in .env to the output of: openssl rand -base64 32
-docker compose up -d --build postgres redis kafka kafka-init
-./scripts/migrate.sh
-docker compose run --rm app alembic upgrade head
-./scripts/verify-db.sh
-./scripts/test.sh
-docker compose up -d --build app delivery-worker prometheus
-docker compose up -d --build mock-partner
+Requirements: Docker Engine, Docker Compose v2, and at least 15 GB free disk.
+
+This is the complete local demo. It uses the existing database and Kafka volumes; it does not reset them.
+
+```bash
+# 1. Configure .env. Keep ENDPOINT_SIGNING_ENCRYPTION_KEY_B64 stable.
+#    If absent, generate one with:
+#    openssl rand -base64 32
+
+# 2. Generate the local HTTPS certificate used by mock-partner.
+./scripts/generate_mock_partner_certs.sh
+
+# 3. Start API, Kafka, PostgreSQL, mock partner, and both Kafka workers.
+docker compose up -d --build
+curl --retry 20 --retry-delay 2 --retry-all-errors -fsS http://localhost:8000/health
+
+# 4. Provision isolated demo tenants/endpoints without deleting existing data.
+mkdir -p .phase4a
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app \
+  python scripts/provision_phase4a.py provision \
+  --output /run/phase4a/tenants.json
+
+# 5. Load the generated API keys into this shell.
+export TENANT_A_KEY="$(.venv/bin/python -c 'import json; print(json.load(open(".phase4a/tenants.json"))["tenants"]["A"]["api_key"])')"
+export TENANT_B_KEY="$(.venv/bin/python -c 'import json; print(json.load(open(".phase4a/tenants.json"))["tenants"]["B"]["api_key"])')"
+
+# 6. Publish the versioned endpoint configuration to Kafka.
+docker compose run --rm --no-deps app python scripts/publish_kafka_config.py
+
+# 7. Run a 1K end-to-end demonstration and persist the JSONL ledger.
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app \
+  python -m harness.performance_workload --url http://app:8000 \
+  --tenant-a-key "$TENANT_A_KEY" --tenant-b-key "$TENANT_B_KEY" \
+  --tenant-a-events 990 --tenant-b-events 10 --orders 200 \
+  --concurrency 32 --run-id validation-1k \
+  --ledger /run/phase4a/validation-1k.jsonl
+
+# 8. Export HTTPS receipts and run the required latency/reconciliation report.
+curl --cacert .phase4a/certs/ca.pem -fsS https://localhost:9000/admin/requests > .phase4a/receipts.json
+.venv/bin/python scripts/analyze_latency.py \
+  --ledger .phase4a/validation-1k.jsonl \
+  --receipts .phase4a/receipts.json \
+  --output .phase4a/validation-1k-latency.json
 ```
 
-The `app` service runs the authenticated ingestion API and its transactional
-outbox publisher. The separate `delivery-worker` service consumes
-`relaygrid.events` as a durable PostgreSQL handoff notification and independently
-runs the existing scheduler and delivery runtime. Kafka offsets are committed
-after the consumer confirms the event and its delivery rows in PostgreSQL;
-duplicate notifications only repeat that lookup. The scheduler continues
-recovering work from PostgreSQL, so Kafka is not the durable work queue. Worker
-defaults are documented in `.env.example`; set
-`ENDPOINT_SIGNING_ENCRYPTION_KEY_B64` before starting the worker. Keep that key
-stable and back it up securely because it decrypts stored endpoint signing
-secrets.
+Open http://localhost:8000/dashboard while the run is active. Do not validate delivery from the browser dashboard alone: every demonstration or load run must save the producer JSONL ledger and run `scripts/analyze_latency.py`. This report is the required evidence for ingestion latency, accept-to-delivery latency, missing receipts, and duplicate attempts. The run is not complete until every tenant has `missing_receipts: 0`. `--receipts` is optional only for ingestion-only measurements and mandatory for end-to-end delivery validation.
 
-API, worker status, and monitoring:
+To clean up only the generated demo data after preserving reports:
 
-- Ingestion API health: `http://localhost:8000/health`
-- Worker liveness: `http://localhost:8001/health/live`
-- Worker readiness: `http://localhost:8001/health/ready`
-- Worker metrics: `http://localhost:8001/metrics`
-- Prometheus UI: `http://localhost:9090` (scrapes `delivery-worker:8001/metrics`)
-
-Prometheus uses the official `prom/prometheus:v3.13.5` image and stores its
-time-series data in the `prometheus_data` volume. Override `APP_HOST_PORT`,
-`WORKER_HOST_PORT`, or `PROMETHEUS_HOST_PORT` in `.env` if a host port is
-occupied.
-
-The independent mock partner is available at `http://localhost:9000`. Its
-logical endpoint routes, behavior controls, signature verifier, and assessment
-commands are documented in [harness/README.md](harness/README.md).
-
-### PostgreSQL access
-
-PostgreSQL is published at `localhost:${POSTGRES_PORT}` (default `localhost:5432`). Database and user are both `relaygrid`; password is `POSTGRES_PASSWORD` from `.env`.
-
-### Kafka and Redis access
-
-Kafka runs in single-node KRaft mode; no Zookeeper is used. Compose creates the `relaygrid.events` topic with three partitions and replication factor one through the one-shot `kafka-init` service. The outbox publisher and delivery service use this topic.
-
-- From another Compose container: `kafka:9092`
-- From the host: `localhost:${KAFKA_HOST_PORT}` (default `localhost:29092`)
-
-The API and worker containers receive `KAFKA_BOOTSTRAP_SERVERS=kafka:9092` and `KAFKA_OUTBOX_TOPIC=relaygrid.events`; the worker group defaults to `relaygrid-delivery-workers` (`KAFKA_CONSUMER_GROUP_ID`). Override `KAFKA_HOST_PORT` in `.env` to avoid a host port conflict. `KAFKA_CLUSTER_ID` is the stable single-node KRaft cluster ID; keep it unchanged while retaining `kafka_data`.
-
-Redis runs locally as `redis:7.4-alpine`, is health-checked, and is available at
-`redis://redis:6379/0` to Compose services or `localhost:${REDIS_HOST_PORT}` on
-the host. Current delivery coordination remains PostgreSQL-backed; Redis is
-non-authoritative and is not yet used by the worker runtime.
-
-Verify readiness and topic creation:
-
-```sh
-docker compose ps
-docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic relaygrid.events
+```bash
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app \
+  python scripts/provision_phase4a.py teardown \
+  --output /run/phase4a/tenants.json
 ```
 
-Run a producer-to-consumer smoke test through the Kafka container:
+Services:
 
-```sh
-./scripts/kafka-smoke.sh
-```
+- API: http://localhost:8000
+- Dashboard: http://localhost:8000/dashboard
+- Worker metrics: http://localhost:8001/metrics
+- Prometheus: http://localhost:9090
+- HTTPS mock partner: https://localhost:9000
+- Kafka: localhost:29092
+- PostgreSQL: localhost:5432
 
-For a clean local database and broker state, remove the persistent volumes and recreate services:
+Do not use `docker compose down -v` against a data-bearing environment.
 
-```sh
-docker compose down -v
-docker compose up -d --build postgres redis kafka kafka-init
-./scripts/migrate.sh
-./scripts/verify-db.sh
-```
+## API
 
-The SQL migrations are safe to rerun, including after a partial bootstrap. The verifier checks the shared tables, constraints, indexes, and exact status enum; Alembic adds the outbox claim lease columns. The pytest suite runs in the API image. Run the full real-broker integration path with `./scripts/test-e2e.sh`; it starts an isolated Compose project on alternate ports, then tests the API, outbox publisher, Kafka consumer, scheduler, multi-endpoint delivery, and duplicate notifications. Override `COMPOSE_PROJECT_NAME` and the `*_PORT` values if those ports are occupied.
-
-No host Python, `psql`, or separately managed database is required. Do not put production secrets in source control.
-
-## Tenant authentication (local development)
-
-The API authenticates producers with `X-API-Key`. Configure `DATABASE_URL` with the existing PostgreSQL service (for example, from inside the Compose network, `postgresql+psycopg://relaygrid:<password>@postgres:5432/relaygrid`). Create an isolated development tenant after migrations:
-
-```sh
-docker compose run --rm app python scripts/create_dev_tenant.py "Local producer"
-```
-
-The command prints a 256-bit API key once. Save it in a local secret store; only its SHA-256 digest is persisted in `tenants.api_key_hash`. Authenticate with `curl -H 'X-API-Key: <key>' http://localhost:8000/v1/producer/tenant`. Protected routes consume `get_current_tenant` and must scope database work using the returned immutable `TenantContext.tenant_id`, never a request body tenant ID.
-
-### Producer event API
-
-`POST /v1/events` requires `X-API-Key` and accepts a JSON object with required `event_id`, `event_type`, `order_id` (the partition key), positive 32-bit `sequence`, and object `payload`. `occurred_at` is optional and must include a timezone when supplied. Identifiers are limited to 255 characters; payload JSON is limited to 1 MiB. Producer-supplied tenant IDs and unknown fields are rejected.
-
-Events are scoped by authenticated tenant and `order_id`. Sequence gaps are accepted but the contiguous cursor stays before the gap; filling it advances across already accepted consecutive events. Replaying the same event ID with matching event data returns the original event as a duplicate (`202`, `duplicate: true`). Reusing that event ID with different data or using an occupied sequence for another event returns `409 Conflict`. Invalid request data returns `422`; missing/invalid credentials return `401`.
-
-Example request:
-
-```sh
+```bash
 curl -X POST http://localhost:8000/v1/events \
-  -H 'X-API-Key: <key>' -H 'Content-Type: application/json' \
-  -d '{"event_id":"evt-1002","event_type":"ORDER_PAID","order_id":"order-42","sequence":2,"payload":{"amount":1500}}'
+  -H "X-API-Key: $RELAYGRID_API_KEY" \
+  -H "Idempotency-Key: order-123-paid" \
+  -H 'content-type: application/json' \
+  -d '{"event_id":"producer-order-123-paid","event_type":"ORDER_PAID","order_id":"order-123","sequence":1,"payload":{"amount":100}}'
 ```
 
-Successful acceptance returns `202 Accepted`, for example:
+The API returns `202` after Kafka acknowledges the event. New delivery IDs are deterministic for `(event_id, endpoint_id)` and remain stable across retry, restart, rebalance, DLQ, and replay.
 
-```json
-{"event_id":"<stable-event-uuid>","duplicate":false,"delivery_ids":["<delivery-uuid>"]}
+## Architecture
+
+```text
+API -> relaygrid.events.v2 -> fan-out + Kafka config cache
+    -> relaygrid.delivery-intents.v2 -> fair/order coordinator
+    -> HTTPS endpoint -> state/results, retry topic, or DLQ
 ```
 
-A matching retry returns `202` with the same event ID, `duplicate: true`, and no newly created deliveries. Invalid bodies return `422`; sequence or event-ID conflicts return `409`; missing, malformed, invalid, or inactive tenant credentials return `401`. Empty matching subscriptions are valid and return an empty `delivery_ids` list. Acceptance means the event, sequence cursor, matching delivery rows, and unpublished outbox notification committed in PostgreSQL; it does not mean a webhook was delivered. Kafka publication is performed asynchronously by the outbox worker and does not block this request.
+Topics:
 
-### Transactional outbox publisher
+- `relaygrid.events.v2` — accepted events
+- `relaygrid.config.v2` — versioned tenant/endpoint/subscription configuration
+- `relaygrid.delivery-intents.v2` — event/endpoint work
+- `relaygrid.delivery-state.v2` — durable state transitions
+- `relaygrid.delivery-results.v2` — terminal results
+- `relaygrid.delivery-retries.v2` — due-time retries
+- `relaygrid.delivery-dlq.v2` — exhausted deliveries
+- `relaygrid.checkpoints.v2` — scheduler checkpoints
 
-Ingestion inserts an unpublished outbox row with the event and deliveries. The background publisher claims bounded batches using PostgreSQL row locks and expiring claim leases, then publishes outside the claim transaction to `KAFKA_OUTBOX_TOPIC` (default `relaygrid.events`). Messages are compact JSON containing stable `outbox_id`, `event_id`, `tenant_id`, and `message_type`, keyed by `event_id`; they are wake-up notifications and consumers retrieve durable work from PostgreSQL. Kafka acknowledgement precedes marking the outbox row published. If Kafka accepts a message and the database update fails, retry may publish the same stable identifiers again; publishing is at least once, not exactly once.
+With `WORKER_EXECUTION_MODE=kafka`, the existing worker entry point runs the config consumer, fan-out consumer, retry consumer, and Kafka-native delivery worker. PostgreSQL polling and SQL delivery claims are disabled.
 
-The foundation SQL migration remains the baseline. Apply the additive lease migration with `alembic upgrade head` after `001_shared_foundation.sql` to add `claim_token`, `claim_expires_at`, and the unpublished-claim index.
+## Ordering and fairness
 
-## Running the 30-Tenant Happy-Path Demo
+Ordering is per:
 
-Start the local PostgreSQL/Kafka services and apply both database migrations before provisioning:
-
-```sh
-docker compose up -d --build postgres kafka kafka-init
-./scripts/migrate.sh
-docker compose run --rm app alembic upgrade head
-mkdir -p .secrets
-docker compose run --rm -v "$PWD/.secrets:/app/.secrets" app python scripts/setup_demo_tenants.py
+```text
+tenant_id + partition_key/order_id + endpoint_id
 ```
 
-Provisioning creates `demo-shop-01` through `demo-shop-30`, with distinct generated keys. PostgreSQL stores only the existing authentication hash. Plaintext credentials are written once to `.secrets/demo_tenants.json` with owner-only permissions; that directory is Git-ignored. The script refuses to overwrite an existing credentials file or rotate keys for pre-existing demo tenants. To safely rerun, retain and back up the credentials file. If the file is lost while the tenants remain, remove those demo tenant records and their dependent demo data explicitly before provisioning again.
+The worker requires contiguous sequence progression. Sequence 2 arriving before sequence 1 remains pending; only that order/endpoint stream is blocked. Other keys and tenants continue.
 
-There is no endpoint/subscription seed utility in this project. For delivery fan-out, configure two active endpoints per tenant and active subscriptions for `order.created` and `order.updated` using the existing database contract before running the producer. Without subscriptions, events are still accepted and persisted, with no delivery rows.
+The scheduler uses weighted deficit scheduling over ready tenant work. It is not one global FIFO queue. Worker consumer groups own Kafka partitions, allowing multiple workers to process partitions in parallel.
 
-Start the API and publisher, then run the real HTTP mock producer from a one-off app container (which reaches the API as `app:8000`):
+## Delivery behavior
 
-```sh
-docker compose up -d --build app
-docker compose run --rm -v "$PWD/.secrets:/app/.secrets" -e RELAYGRID_URL=http://app:8000 app python scripts/mock_producer.py
+Implemented:
+
+- HTTPS HMAC signing
+- Dual signing-key references for rotation
+- Per-endpoint token-bucket rate limiting
+- HTTP 429 `Retry-After`
+- Exponential backoff with jitter
+- Durable Kafka retry scheduling
+- Endpoint circuit breaker
+- One initial attempt plus four retries, then Kafka DLQ
+- Stable IDs and durable state before source offset acknowledgement
+- Replay primitives preserving delivery identity
+
+## Dashboard
+
+The dashboard shows per-tenant ingestion total, ingestion p95, delivery p95, scheduler selections, delivered count, DLQ count, endpoint counts, and fairness status. It aggregates both workers. `Ingested total` is historical for that tenant, not just the latest run.
+
+The browser dashboard is an operational view, not the reconciliation authority. For a reproducible report, use the JSONL analyzer below. It calculates ingestion latency from the workload ledger and accept-to-delivery latency from the mock-partner receipt export, and reports p50/p95/p99, missing receipts, and duplicate receipt attempts per tenant.
+
+```text
+GET /health
+GET /metrics
+GET /dashboard/data
+GET http://localhost:8001/metrics
 ```
 
-The default sends five events for each of 30 tenants (150 requests). To send a smaller smoke run or change the total, use `--events-per-tenant`; for example:
+### JSONL latency and receipt reconciliation
 
-```sh
-docker compose run --rm -v "$PWD/.secrets:/app/.secrets" -e RELAYGRID_URL=http://app:8000 app python scripts/mock_producer.py --events-per-tenant 1
+The workload generator writes one JSON object per submitted event. The analyzer is useful even without partner receipts (ingestion latency only), and becomes an end-to-end report when `--receipts` is supplied:
+
+```bash
+.venv/bin/python scripts/analyze_latency.py \
+  --ledger .phase4a/stage5k-live.jsonl \
+  --receipts .phase4a/receipts.json \
+  --output .phase4a/stage5k-latency.json
 ```
 
-Optional settings are `--timeout`, `--delay`, `--url`, `--credentials`, and the `RELAYGRID_URL` environment variable. The producer prints response counts, status codes, latency, and redacted per-tenant results; it never prints API keys. Inspect persisted demo data with PostgreSQL queries such as:
+The receipt file is the JSON response exported by the mock partner's `/admin/requests` endpoint. The report's `missing_receipts` must be zero for every tenant before calling a run complete. `duplicate_receipt_attempts` is expected to be non-zero only when retries or crash recovery caused repeated HTTP attempts; all attempts retain the same logical delivery identity.
 
-```sql
-SELECT t.name, count(e.id) AS events
-FROM tenants t LEFT JOIN events e ON e.tenant_id = t.id
-WHERE t.name LIKE 'demo-shop-%' GROUP BY t.name ORDER BY t.name;
+## Tests
 
-SELECT t.name, count(d.id) AS deliveries
-FROM tenants t LEFT JOIN deliveries d ON d.tenant_id = t.id
-WHERE t.name LIKE 'demo-shop-%' GROUP BY t.name ORDER BY t.name;
-
-SELECT t.name, count(o.id) AS outbox_rows, count(o.id) FILTER (WHERE o.published_at IS NULL) AS unpublished
-FROM tenants t LEFT JOIN outbox o ON o.tenant_id = t.id
-WHERE t.name LIKE 'demo-shop-%' GROUP BY t.name ORDER BY t.name;
+```bash
+.venv/bin/pytest -q tests/unit/test_kafka_authority.py tests/unit/test_kafka_coordinator.py tests/unit/test_kafka_recovery.py tests/unit/test_kafka_offset_safety.py tests/unit/test_retry_consumer.py tests/unit/test_performance_workload.py
+docker compose run --rm app pytest -q tests/integration/test_kafka_native_smoke.py
+bash scripts/test-e2e.sh
 ```
 
-Run those using `docker compose exec postgres psql -U relaygrid -d relaygrid`. For a complete local reset, `docker compose down -v` removes the database and Kafka volumes; it does not remove `.secrets/demo_tenants.json`. Keep or remove that file deliberately to match the reset database state.
+CI is defined in `.github/workflows/ci.yml` and runs compile/lint/test/dependency checks and Docker builds.
+
+## Load tests
+
+```bash
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app \
+  python -m harness.performance_workload --url http://app:8000 \
+  --tenant-a-key "$TENANT_A_KEY" --tenant-b-key "$TENANT_B_KEY" \
+  --tenant-a-events 990 --tenant-b-events 10 --orders 200 --concurrency 32 \
+  --run-id lifecycle-1k --ledger /run/phase4a/lifecycle-1k.jsonl
+```
+
+The generator emits `ORDER_PAID`, `ORDER_SHIPPED`, `ORDER_DELIVERED`, then `ORDER_UPDATED` by sequence. Use multiple events per order to test lifecycle or out-of-order behavior; one unique order per event can only show sequence 1. Stop if free disk falls below 15 GB.
+
+For a 10K fairness/reconciliation demo (9,990 Tenant A and 10 Tenant B), run the generator and then analyze the resulting JSONL:
+
+```bash
+docker compose run --rm -v "$PWD/.phase4a:/run/phase4a" app \
+  python -m harness.performance_workload --url http://app:8000 \
+  --tenant-a-key "$TENANT_A_KEY" --tenant-b-key "$TENANT_B_KEY" \
+  --tenant-a-events 9990 --tenant-b-events 10 --orders 10000 \
+  --concurrency 32 --run-id demo-10k --ledger /run/phase4a/demo-10k.jsonl
+
+.venv/bin/python scripts/analyze_latency.py \
+  --ledger .phase4a/demo-10k.jsonl \
+  --receipts .phase4a/receipts.json \
+  --output .phase4a/demo-10k-latency.json
+```
+
+For a lifecycle demo with five ordered events per order, use `--orders 2000`; inspect the generated event types and per-order receipt reconciliation rather than treating a unique-order run as a lifecycle test. The 10K command is a validation procedure; this README does not claim a new 10K pass until its generated report shows zero missing receipts and the worker metrics agree with it.
+
+## Achieved
+
+- Kafka-native acceptance, config cache, fan-out, delivery worker, retries, DLQ, replay primitives
+- Per-tenant/per-order/per-endpoint ordering gate
+- Weighted deficit tenant scheduling and two-worker consumer-group operation
+- Stable IDs for new Kafka-native projections
+- HMAC HTTPS delivery, key rotation references, rate limiting, 429 handling, circuit controls
+- Restart-safe contiguous offset commits
+- Live 1K and 5K staged runs with zero missing HTTPS event receipts in recorded runs
+- Live 429 testing with corrected full Retry-After timing
+- JSONL latency/reconciliation analyzer with automated unit coverage
+
+## Known limits and failed assumptions
+
+1. Delivery is at-least-once, not exactly-once.
+2. PostgreSQL remains a compatibility projection; it is not Kafka worker discovery or scheduling authority.
+3. Worker counters can reset on restart; ingestion totals use the accepted-event projection.
+4. Historical rows may contain legacy random delivery IDs; old data is not rewritten automatically.
+5. The full per-order browser timeline is not a certified audit projection; aggregate tenant metrics are the supported operator view.
+6. Full 100K acceptance is not certified. A prior 10K run exposed throughput and monitoring defects and must be rerun after current fixes.
+7. Rolling deployment proof is incomplete; traffic-plus-restart acceptance remains required.
+8. Circuit/rate live evidence is narrower than production certification; sustained multi-endpoint rate and circuit half-open tests remain.
+9. Run `scripts/publish_kafka_config.py` after endpoint/subscription changes until an automated control-plane publisher exists.
+10. Receipt reconciliation is the completeness source; metrics are operational indicators.
+
+## RCA summary
+
+Fixes addressed: per-request producer throttling; Kafka idempotence/in-flight configuration; fan-out acknowledgement while config cache was empty; worker exceptions terminating the Kafka loop; retry re-entry incorrectly marked terminal; early Retry-After dispatch; API/Kafka delivery-ID mismatch; dashboard single-worker aggregation; Prometheus label-order parsing; and a generator that emitted only `ORDER_PAID` with one order per event.
+
+## Readiness
+
+Current readiness status: **READY for Level 1 and Level 2 smoke acceptance, pending rolling-restart certification**.
+
+Passed smoke evidence:
+
+- Level 1 delivery smoke: signed HTTPS delivery, retries, DLQ path, health checks, and per-key ordering.
+- Level 2 delivery smoke: weighted tenant scheduling, endpoint rate controls, HTTP 429 `Retry-After`, circuit-control path, two-worker Kafka execution, and dashboard observability.
+- Staged delivery latency evidence: Tenant B remained below the 2-second target in the completed staged run.
+- Staged reconciliation evidence: accepted events matched HTTPS receipts with zero missing logical event receipts in the recorded 1K and 5K runs.
+
+Remaining production gate:
+
+- Perform a rolling worker restart/rebalance during active traffic and prove no lost deliveries, no ordering violations, stable delivery IDs, and no accidental resend of a completed delivery.
+
+Until that rolling-restart test passes, the final deployment verdict is **READY WITH ONE OPEN CERTIFICATION GATE**, not fully production-certified.
